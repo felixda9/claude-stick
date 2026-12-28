@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" width="880" height="220" role="img" aria-label="Your laptop connects to the stick over Wi-Fi, and the stick plugs into any computer by USB">
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; text-anchor: middle; }
+    .a { font-size: 16px; font-weight: 600; fill: #1f2328; }
+    .b { font-size: 14px; fill: #59636e; }
+    .c { font-size: 13px; fill: #59636e; }
+  </style>
+  <g fill="none" stroke="#818b98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="88" y="38" width="124" height="82" rx="6" fill="#f6f8fa"/>
+    <path d="M70 128h160" stroke-width="4"/>
+    <path d="M104 58l7 6-7 6M118 71h12" stroke="#1f2328"/>
+    <rect x="375" y="52" width="130" height="60" rx="7" fill="#f6f8fa"/><circle cx="382" cy="59" r="3"/><circle cx="382" cy="105" r="3"/><circle cx="498" cy="59" r="3"/><circle cx="498" cy="105" r="3"/>
+    <rect x="417" y="72" width="24" height="24" rx="2"/>
+    <rect x="467" y="74" width="15" height="15" rx="2"/>
+    <path d="M375 71h21v23h-21"/>
+    <path d="M390 112v-8h22v8M451 112v-7h15v7M476 112v-7h15v7"/>
+    <g fill="#818b98" stroke="none"><circle cx="392.00" cy="56.6" r="1.15"/><circle cx="392.00" cy="61.2" r="1.15"/><circle cx="397.05" cy="56.6" r="1.15"/><circle cx="397.05" cy="61.2" r="1.15"/><circle cx="402.10" cy="56.6" r="1.15"/><circle cx="402.10" cy="61.2" r="1.15"/><circle cx="407.15" cy="56.6" r="1.15"/><circle cx="407.15" cy="61.2" r="1.15"/><circle cx="412.20" cy="56.6" r="1.15"/><circle cx="412.20" cy="61.2" r="1.15"/><circle cx="417.25" cy="56.6" r="1.15"/><circle cx="417.25" cy="61.2" r="1.15"/><circle cx="422.30" cy="56.6" r="1.15"/><circle cx="422.30" cy="61.2" r="1.15"/><circle cx="427.35" cy="56.6" r="1.15"/><circle cx="427.35" cy="61.2" r="1.15"/><circle cx="432.40" cy="56.6" r="1.15"/><circle cx="432.40" cy="61.2" r="1.15"/><circle cx="437.45" cy="56.6" r="1.15"/><circle cx="437.45" cy="61.2" r="1.15"/><circle cx="442.50" cy="56.6" r="1.15"/><circle cx="442.50" cy="61.2" r="1.15"/><circle cx="447.55" cy="56.6" r="1.15"/><circle cx="447.55" cy="61.2" r="1.15"/><circle cx="452.60" cy="56.6" r="1.15"/><circle cx="452.60" cy="61.2" r="1.15"/><circle cx="457.65" cy="56.6" r="1.15"/><circle cx="457.65" cy="61.2" r="1.15"/><circle cx="462.70" cy="56.6" r="1.15"/><circle cx="462.70" cy="61.2" r="1.15"/><circle cx="467.75" cy="56.6" r="1.15"/><circle cx="467.75" cy="61.2" r="1.15"/><circle cx="472.80" cy="56.6" r="1.15"/><circle cx="472.80" cy="61.2" r="1.15"/><circle cx="477.85" cy="56.6" r="1.15"/><circle cx="477.85" cy="61.2" r="1.15"/><circle cx="482.90" cy="56.6" r="1.15"/><circle cx="482.90" cy="61.2" r="1.15"/><circle cx="487.95" cy="56.6" r="1.15"/><circle cx="487.95" cy="61.2" r="1.15"/></g>
+    <rect x="660" y="28" width="140" height="86" rx="6" fill="#f6f8fa"/>
+    <path d="M730 114v14M702 129h56"/>
+    <path d="M722 58v21l5.5-5 3.6 8 3.6-1.6-3.6-7.8 7.2-.6z" stroke="#1f2328"/>
+    <path d="M246 82h113" stroke-dasharray="1 7" stroke-width="2"/>
+    <path d="M521 82h123" stroke-width="2"/>
+  </g>
+  <text x="302" y="68" class="c">Wi-Fi</text>
+  <text x="582" y="68" class="c">USB</text>
+  <text x="150" y="176" class="a">Your laptop</text><text x="150" y="198" class="b">Claude Code</text>
+  <text x="440" y="176" class="a">Claude Stick</text><text x="440" y="198" class="b">Raspberry Pi Zero W</text>
+  <text x="730" y="176" class="a">Any computer</text><text x="730" y="198" class="b">Nothing to install</text>
+</svg>

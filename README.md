@@ -5,11 +5,16 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Raspberry%20Pi-Zero%20W-C51A4A?style=flat-square" alt="Raspberry Pi Zero W">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 | 11">
-  <img src="https://img.shields.io/badge/status-in%20progress-d97757?style=flat-square" alt="In progress">
+  <img src="https://img.shields.io/badge/status-in%20progress-6e7781?style=flat-square" alt="In progress">
   <img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT license">
 </p>
 
-<p align="center"><img src="assets/diagram.svg" alt="Your laptop connects to the stick over Wi-Fi, and the stick plugs into any computer by USB" width="760"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/diagram-dark.svg">
+    <img src="assets/diagram-light.svg" alt="Your laptop connects to the stick over Wi-Fi, and the stick plugs into any computer by USB" width="760">
+  </picture>
+</p>
 
 > [!NOTE]
 > Early work in progress. Not tested on real hardware yet.
