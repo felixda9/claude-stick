@@ -8,3 +8,4 @@ claude_stick
 claude_stick.pub
 password.txt
 *console-password*
+target/unix/out/
