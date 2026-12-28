@@ -40,13 +40,25 @@ The other computer needs no internet, no account and nothing installed.
 
 Close the helper window to disconnect.
 
+## Away from home
+
+- **No Wi-Fi:** your laptop starts a private hotspot that only the stick knows.
+- **Tailscale:** reach the stick from anywhere it has internet. Add it once:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File laptop\stick.ps1 tailscale
+  ```
+
 ## Progress
 
 - [x] USB keyboard, mouse, serial and network
 - [x] Commands, files, screenshots and mouse on Windows
 - [x] Claude Code connection (MCP)
 - [x] Home Wi-Fi
-- [ ] Private laptop hotspot, for use anywhere
+- [x] Private laptop hotspot
+- [x] Tailscale
+- [ ] Safe to unplug at any time
+- [ ] Accurate mouse with several screens
 - [ ] Helper that opens by itself
 - [ ] Live screen and control from a laptop or phone
 - [ ] BIOS and login screens, with an HDMI capture card
