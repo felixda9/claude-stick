@@ -10,7 +10,16 @@ src = src.replace("/usr/local/share/claude-stick", here + "/../target").replace(
 d = types.ModuleType("stickd")
 exec(compile(src, "stickd", "exec"), d.__dict__)
 reports = []
-d.Input._send = lambda self, dev, r: reports.append((dev, bytes(r)))
+num = [0]  # Num Lock on the pretend computer
+
+
+def send(self, dev, r):
+    reports.append((dev, bytes(r)))
+    num[0] ^= dev == "/dev/hidg0" and r[2] == 83
+
+
+d.Input._send = send
+d.Input.lights = lambda self, wait=0: num[0]
 threading.Thread(target=d.main, daemon=True).start()
 time.sleep(0.5)
 s = socket.socket(socket.AF_UNIX); s.connect("/tmp/stickd.sock"); f = s.makefile("rb"); n = 0
@@ -46,8 +55,11 @@ reports.clear(); tool("type_text", text="Hi!")
 check("typing", [r for _, r in reports if any(r)] == [bytes([2, 0, 11, 0, 0, 0, 0, 0]), bytes([0, 0, 12, 0, 0, 0, 0, 0]), bytes([2, 0, 30, 0, 0, 0, 0, 0])], reports)
 reports.clear(); tool("press_keys", keys="ctrl+alt+del")
 check("ctrl+alt+del", reports[0][1] == bytes([5, 0, 76, 0, 0, 0, 0, 0]) and not any(reports[-1][1]), reports)
-reports.clear(); tool("type_text", text="|", method="alt")
-check("alt code 0124", [r[2] for _, r in reports if r[2]] == [98, 89, 90, 92] and all(r[0] == 4 for _, r in reports[:-1]), reports)
+for state in 0, 1:
+    num[0] = state; reports.clear(); tool("type_text", text="|", method="alt")
+    digits = [r for _, r in reports if r[2] not in (0, 83)]
+    check("alt code 0124, Num Lock %s" % ("on" if state else "off"), [r[2] for r in digits] == [98, 89, 90, 92] and all(r[0] == 4 for r in digits), reports)
+    check("Num Lock put back", num[0] == state, reports)
 check("bad key reported", tool("press_keys", keys="banana")[1])
 
 if "--wait" in sys.argv:

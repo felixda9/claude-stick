@@ -23,6 +23,7 @@ MODE_FILE = "/run/stick-mode"
 
 # ---------------------------------------------------------------- keyboard and mouse
 
+NUM_LOCK = 83
 MODS = {"ctrl": 1, "shift": 2, "alt": 4, "win": 8, "cmd": 8, "super": 8, "altgr": 64}
 KEYS = {"enter": 40, "esc": 41, "escape": 41, "backspace": 42, "tab": 43, "space": 44, "capslock": 57,
         "printscreen": 70, "scrolllock": 71, "pause": 72, "insert": 73, "home": 74, "pageup": 75, "delete": 76, "del": 76,
@@ -90,17 +91,52 @@ class Input:
             time.sleep(0.05)
             self.keys(0)
 
+    def lights(self, wait=0.0):
+        """Newest Num/Caps Lock lights the computer sent to the keyboard, or None."""
+        last, end = None, time.monotonic() + wait
+        fd = os.open("/dev/hidg0", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            while True:
+                try:
+                    last = os.read(fd, 8)[-1]
+                except BlockingIOError:
+                    if last is not None or time.monotonic() > end:
+                        return last
+                    time.sleep(0.005)
+        finally:
+            os.close(fd)
+
+    def num_lock_on(self):
+        """Turn Num Lock on. Returns True if it was off."""
+        self.lights()
+        self.tap(0, NUM_LOCK)
+        now = self.lights(0.5)
+        if now is None or not now & 1:
+            self.tap(0, NUM_LOCK)
+            return False
+        return True
+
     def type(self, text, method):
         with self.lock:
-            for ch in text:
-                if ch in "\n\t":
-                    self.tap(*US[ch])
-                elif method == "alt":
-                    self.alt_code(ch)
-                elif ch in US:
-                    self.tap(*US[ch])
-                else:
-                    raise ValueError("cannot type %r with the US layout; use method 'alt' on Windows" % ch)
+            # Without Num Lock the keypad digits 2 and 8 are arrow keys, which lists and menus react to
+            if method == "alt" and self.num_lock_on():
+                try:
+                    self._type(text, method)
+                finally:
+                    self.tap(0, NUM_LOCK)
+            else:
+                self._type(text, method)
+
+    def _type(self, text, method):
+        for ch in text:
+            if ch in "\n\t":
+                self.tap(*US[ch])
+            elif method == "alt":
+                self.alt_code(ch)
+            elif ch in US:
+                self.tap(*US[ch])
+            else:
+                raise ValueError("cannot type %r with the US layout; use method 'alt' on Windows" % ch)
 
     def alt_code(self, ch):
         """Windows only: Alt + keypad digits gives the same character on every keyboard layout."""
