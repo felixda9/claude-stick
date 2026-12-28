@@ -1,0 +1,177 @@
+#!/usr/bin/python3 -IS
+"""Make the Pi's USB port appear as several devices to the target computer.
+
+Usage: stick-gadget full|keyboard|setup|off
+
+  full      keyboard + absolute mouse + serial port + network adapter
+  keyboard  boot keyboard only, for BIOS/UEFI screens that reject composite devices
+  setup     serial port + network adapter only (automatic fallback if full fails)
+"""
+import os
+import sys
+import time
+
+ROOT = "/sys/kernel/config/usb_gadget"
+G = ROOT + "/stick"
+LANG = "0x409"
+
+KEYBOARD = bytes.fromhex(
+    "05010906a101" "050719e029e71500250175019508" "8102" "95017508" "8103"
+    "95057501050819012905" "9102" "95017503" "9103"
+    "95067508150025ff" "0507190029ff" "8100" "c0")
+
+# Buttons, then X/Y as absolute positions 0..32767, then wheel: 6 bytes per report.
+MOUSE = bytes.fromhex(
+    "05010902a1010901a100" "0509190129031500250195037501" "8102" "95017505" "8103"
+    "0501093009311500" "26ff7f" "75109502" "8102"
+    "0938" "1581257f" "75089501" "8106" "c0c0")
+
+# Each mode gets its own bcdDevice and serial suffix because Windows caches
+# descriptors and drivers per device identity. Bump REVISION when a mode changes.
+REVISION = 1
+MODES = {
+    "full": (1, ["ncm", "acm", "keyboard", "mouse"]),
+    "keyboard": (2, ["keyboard"]),
+    "setup": (3, ["ncm", "acm"]),
+}
+
+
+def write(path, value):
+    data = value if isinstance(value, bytes) else str(value).encode()
+    with open(path, "wb", buffering=0) as f:
+        f.write(data)
+
+
+def board_serial():
+    try:
+        with open("/proc/device-tree/serial-number") as f:
+            return f.read().strip("\0\n ")
+    except OSError:
+        return "0000000000000001"
+
+
+def teardown():
+    if not os.path.isdir(G):
+        return
+    try:
+        write(G + "/UDC", "\n")
+    except OSError:
+        pass
+    for link in (G + "/os_desc/c.1",):
+        if os.path.islink(link):
+            os.unlink(link)
+    cfg = G + "/configs/c.1"
+    if os.path.isdir(cfg):
+        for name in os.listdir(cfg):
+            if os.path.islink(cfg + "/" + name):
+                os.unlink(cfg + "/" + name)
+        if os.path.isdir(cfg + "/strings/" + LANG):
+            os.rmdir(cfg + "/strings/" + LANG)
+        os.rmdir(cfg)
+    for name in os.listdir(G + "/functions"):
+        os.rmdir(G + "/functions/" + name)
+    if os.path.isdir(G + "/strings/" + LANG):
+        os.rmdir(G + "/strings/" + LANG)
+    os.rmdir(G)
+
+
+def add_hid(name, descriptor, length, boot):
+    f = G + "/functions/" + name
+    os.mkdir(f)
+    write(f + "/protocol", 1 if boot else 0)
+    write(f + "/subclass", 1 if boot else 0)
+    if os.path.exists(f + "/no_out_endpoint"):
+        write(f + "/no_out_endpoint", 1)
+    write(f + "/report_length", length)
+    write(f + "/report_desc", descriptor)
+    return f
+
+
+def add_function(kind, serial):
+    if kind == "keyboard":
+        return add_hid("hid.kbd", KEYBOARD, 8, True)
+    if kind == "mouse":
+        return add_hid("hid.mouse", MOUSE, 6, False)
+    if kind == "acm":
+        f = G + "/functions/acm.shell"
+        os.mkdir(f)
+        return f
+    if kind == "ncm":
+        f = G + "/functions/ncm.usb0"
+        os.mkdir(f)
+        tail = ":".join(serial[-8:].rjust(8, "0")[i:i + 2] for i in range(0, 8, 2))
+        write(f + "/host_addr", "02:01:" + tail)
+        write(f + "/dev_addr", "02:02:" + tail)
+        compat = f + "/os_desc/interface.ncm/compatible_id"
+        if os.path.exists(compat):
+            write(compat, "WINNCM")
+        return f
+    raise ValueError(kind)
+
+
+def udc_name(timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        names = os.listdir("/sys/class/udc") if os.path.isdir("/sys/class/udc") else []
+        if names:
+            return names[0]
+        time.sleep(0.2)
+    raise RuntimeError("no USB device controller found; is dtoverlay=dwc2 set?")
+
+
+def setup(mode):
+    number, kinds = MODES[mode]
+    serial = board_serial()
+    udc = udc_name()
+    teardown()
+    os.mkdir(G)
+    write(G + "/idVendor", "0x1d6b")
+    write(G + "/idProduct", "0x0104")
+    write(G + "/bcdDevice", "0x%02d%02d" % (REVISION, number))
+    write(G + "/bcdUSB", "0x0200")
+    if len(kinds) > 1:
+        write(G + "/bDeviceClass", "0xEF")
+        write(G + "/bDeviceSubClass", "0x02")
+        write(G + "/bDeviceProtocol", "0x01")
+    os.mkdir(G + "/strings/" + LANG)
+    write(G + "/strings/" + LANG + "/serialnumber", serial + "-" + mode)
+    write(G + "/strings/" + LANG + "/manufacturer", "Claude Stick")
+    write(G + "/strings/" + LANG + "/product", "Claude Stick")
+    cfg = G + "/configs/c.1"
+    os.mkdir(cfg)
+    write(cfg + "/MaxPower", 500)
+    os.mkdir(cfg + "/strings/" + LANG)
+    write(cfg + "/strings/" + LANG + "/configuration", mode)
+    for kind in kinds:
+        f = add_function(kind, serial)
+        os.symlink(f, cfg + "/" + os.path.basename(f))
+    if "ncm" in kinds:
+        write(G + "/os_desc/use", 1)
+        write(G + "/os_desc/b_vendor_code", "0xcd")
+        write(G + "/os_desc/qw_sign", "MSFT100")
+        os.symlink(cfg, G + "/os_desc/c.1")
+    write(G + "/UDC", udc)
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "full"
+    if mode == "off":
+        teardown()
+        return 0
+    if mode not in MODES:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        setup(mode)
+    except Exception as e:
+        print("stick-gadget: mode %s failed: %r" % (mode, e), file=sys.stderr)
+        if mode == "setup":
+            return 1
+        setup("setup")
+        mode = "setup"
+    print("stick-gadget: running in mode", mode)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
