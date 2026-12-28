@@ -78,6 +78,7 @@ put "$here/pi/stick-gadget.service" /etc/systemd/system/stick-gadget.service 644
 enable stick-gadget.service sysinit.target /etc/systemd/system/stick-gadget.service
 put "$here/pi/stickd" /usr/local/sbin/stickd 755
 put "$here/pi/stick-mcp" /usr/local/bin/stick-mcp 755
+put "$here/pi/stick-tailscale" /usr/local/bin/stick-tailscale 755
 put "$here/pi/stickd.service" /etc/systemd/system/stickd.service 644
 put "$here/target/helper.ps1" /usr/local/share/claude-stick/helper.ps1 644
 enable stickd.service multi-user.target /etc/systemd/system/stickd.service

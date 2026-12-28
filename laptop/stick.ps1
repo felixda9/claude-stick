@@ -2,8 +2,9 @@
 #   stick.ps1 setup         pair once, with the stick plugged into this laptop
 #   stick.ps1 find          show where the stick is
 #   stick.ps1 ssh [command] open a shell on the stick
+#   stick.ps1 tailscale     reach the stick from anywhere through your Tailscale network
 #   stick.ps1 mcp           used by Claude Code
-param([Parameter(Position = 0)][ValidateSet('setup', 'find', 'ssh', 'mcp')][string]$Action = 'find',
+param([Parameter(Position = 0)][ValidateSet('setup', 'find', 'ssh', 'tailscale', 'mcp')][string]$Action = 'find',
       [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
 $Key = "$HOME\.ssh\claude_stick"
@@ -75,10 +76,26 @@ function Start-Hotspot($config) {
     $t
 }
 
+function Get-WifiName {
+    [void][Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+    foreach ($p in [Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles()) {
+        if ($p.IsWlanConnectionProfile -and $p.GetNetworkConnectivityLevel() -ne 'None') { return $p.WlanConnectionProfileDetails.GetConnectedSsid() }
+    }
+}
+
 function Find-Stick([switch]$NoHotspot) {
     $config = Read-Config
-    $known = @($Usb, $config.last, 'claudestick.local')
+    $known = @($Usb, $config.last, 'claudestick.local', $config.tailscale)
     $found = Test-Addresses $known
+    # On Wi-Fi the stick knows, it is probably still starting, so wait for it before using the hotspot
+    if (-not $found -and -not $NoHotspot) {
+        $here = Get-WifiName
+        if (-not $here -or $here -eq $config.wifi) {
+            Say 'Waiting for the stick to start...'
+            $end = [DateTime]::UtcNow.AddSeconds(75)
+            while (-not $found -and [DateTime]::UtcNow -lt $end) { $found = Test-Addresses $known }
+        }
+    }
     if (-not $found -and -not $NoHotspot -and $config.hotspot) {
         Say 'Stick not found on this network. Starting its private hotspot...'
         $t = Start-Hotspot $config
@@ -88,7 +105,7 @@ function Find-Stick([switch]$NoHotspot) {
         }
     }
     if (-not $found) { throw 'Claude Stick not found. Is it plugged in? It needs about a minute to start.' }
-    if ($found -ne $Usb -and $found -ne $config.last) {
+    if ($found -notin $Usb, $config.last, $config.tailscale) {
         $config | Add-Member -Force last $found
         Save-Config $config
     }
@@ -166,6 +183,8 @@ function Install-Stick {
     $wifi = Get-CurrentWifi
     if ($wifi -and (Read-Host "Let the stick join '$($wifi.Ssid)' too? [Y/n]") -notmatch '^n') {
         Send-ToStick (New-WifiProfile 'home' $wifi.Ssid $wifi.Password 10) ($save -f 'home')
+        $config | Add-Member -Force wifi $wifi.Ssid
+        Save-Config $config
         Say 'Wi-Fi: ready'
     }
 
@@ -178,9 +197,21 @@ function Install-Stick {
     Say 'Done. Plug the stick into any computer and ask Claude to use it.'
 }
 
+function Install-Tailscale {
+    $a = Get-SshArgs (Find-Stick)
+    Say 'Open the link below to add the stick to your Tailscale network.'
+    $ip = & ssh.exe @a stick-tailscale | Select-Object -Last 1
+    if ($LASTEXITCODE -or $ip -notmatch '^100\.') { throw 'Tailscale did not start on the stick' }
+    $config = Read-Config
+    $config | Add-Member -Force tailscale $ip
+    Save-Config $config
+    Say "Done. The stick is $ip on your Tailscale network."
+}
+
 switch ($Action) {
     'find' { Find-Stick -NoHotspot }
     'ssh' { $a = Get-SshArgs (Find-Stick); & ssh.exe @a @Rest; exit $LASTEXITCODE }
     'mcp' { $a = Get-SshArgs (Find-Stick); & ssh.exe -T @a stick-mcp; exit $LASTEXITCODE }
     'setup' { Install-Stick }
+    'tailscale' { Install-Tailscale }
 }

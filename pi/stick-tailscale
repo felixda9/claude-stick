@@ -1,0 +1,23 @@
+#!/bin/bash
+# Put the stick on your Tailscale network, so your laptop can reach it from anywhere.
+# Prints a login link the first time, then the stick's Tailscale address.
+set -euo pipefail
+version=1.106.6
+sha256=ea9d0c86cc5018233ad4a0669e0ddda5de9b38c97d86782ff59cbfee04d620fc
+if [ ! -x /usr/sbin/tailscaled ]; then
+    work=$(mktemp -d -p /var/tmp)
+    trap 'rm -rf "$work"' EXIT
+    echo "Downloading Tailscale $version..." >&2
+    curl -fsSL -o "$work/ts.tgz" "https://pkgs.tailscale.com/stable/tailscale_${version}_arm.tgz"
+    echo "$sha256  $work/ts.tgz" | sha256sum -c --quiet
+    tar xzf "$work/ts.tgz" -C "$work" --strip-components=1 --no-same-owner
+    install -m755 "$work/tailscale" /usr/bin/tailscale
+    install -m644 "$work/systemd/tailscaled.defaults" /etc/default/tailscaled
+    install -m644 "$work/systemd/tailscaled.service" /etc/systemd/system/tailscaled.service
+    install -m755 "$work/tailscaled" /usr/sbin/tailscaled
+    systemctl daemon-reload
+fi
+systemctl enable --now tailscaled 2>/dev/null
+# The stick is only ever a destination: leave its DNS, routes and firewall alone
+tailscale up --hostname=claudestick --accept-dns=false --accept-routes=false --netfilter-mode=off >&2
+tailscale ip -4
