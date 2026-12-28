@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the Claude Stick SD card image from Raspberry Pi OS Lite (32-bit).
 # Run as root on Linux/WSL:
-#   build.sh BASE_IMG OUT_IMG SSH_PUBKEY_FILE CONSOLE_PASSWORD_FILE
+#   [COUNTRY=CA] [WIFI=home.nmconnection] build.sh BASE_IMG OUT_IMG SSH_PUBKEY_FILE CONSOLE_PASSWORD_FILE
 set -euo pipefail
 base=$1 out=$2 pubkey=$3 pwfile=$4
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,6 +74,15 @@ rm -f "$r/etc/ssh/sshd_config.d/rename_user.conf"
 printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\n' > "$r/etc/ssh/sshd_config.d/00-stick.conf"
 enable ssh.service multi-user.target
 enable serial-getty@ttyGS0.service getty.target /usr/lib/systemd/system/serial-getty@.service
+
+# Wi-Fi: the radio stays off until a country is set
+if [ -n "${COUNTRY:-}" ]; then
+    sed -i "1s/\$/ cfg80211.ieee80211_regdom=$COUNTRY/" "$r/boot/firmware/cmdline.txt"
+    sed -i 's/^WirelessEnabled=.*/WirelessEnabled=true/' "$r/var/lib/NetworkManager/NetworkManager.state"
+fi
+if [ -n "${WIFI:-}" ]; then
+    put "$WIFI" "/etc/NetworkManager/system-connections/$(basename "$WIFI")" 600
+fi
 
 # Everything is configured here, so skip the first-boot wizards and background updates
 touch "$r/etc/cloud/cloud-init.disabled"
