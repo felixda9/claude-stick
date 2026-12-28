@@ -84,6 +84,7 @@ try:
     check("unicode output", out["text"]["out"].decode().split() == ["héllo", "✓", "日本", "a", "b"], out["text"])
     check("native exit code", out["native_exit"]["exit"] == 7, out["native_exit"])
     check("error -> stderr, exit 1", out["error"]["exit"] == 1 and b"exist" in out["error"]["err"], out["error"])
+    check("errors are plain text", not any(b"CLIXML" in o["err"] or b"</Objs>" in o["err"] for o in out.values()), out["error"]["err"][:300])
     check("syntax error reported", out["syntax"]["exit"] == 1 and out["syntax"]["err"], out["syntax"])
     check("quotes survive", out["quotes"]["out"].decode().strip() == "it's \"q\"", out["quotes"])
     check("native stderr", b"oops" in out["stderr"]["err"] + out["stderr"]["out"], out["stderr"])

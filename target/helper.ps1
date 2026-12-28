@@ -100,7 +100,7 @@ public class StickHelper {
         string dir = Str(m, "cwd", cwd), cwdFile = Path.GetTempFileName();
         try {
             ProcessStartInfo si = new ProcessStartInfo("powershell.exe",
-                "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(Runner)));
+                "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command \"" + Runner + "\"");
             si.UseShellExecute = false; si.CreateNoWindow = true; si.WorkingDirectory = Directory.Exists(dir) ? dir : cwd;
             si.RedirectStandardInput = si.RedirectStandardOutput = si.RedirectStandardError = true;
             si.EnvironmentVariables["STICK_CWD"] = cwdFile;
