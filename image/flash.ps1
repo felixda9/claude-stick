@@ -1,6 +1,6 @@
 # Flash the SD card inside a Pi that is waiting in USB boot mode (BCM2708 Boot).
-# Must run as administrator. Only ever writes to a disk that appears after rpiboot
-# starts, is on USB, and identifies itself as a Raspberry Pi.
+# Must run as administrator. Only ever writes to a USB disk that identifies itself as a
+# Raspberry Pi in USB boot mode.
 param(
     [Parameter(Mandatory)][string]$Image,
     [Parameter(Mandatory)][string]$ImageSha256,
@@ -9,7 +9,18 @@ param(
     [Parameter(Mandatory)][string]$Log
 )
 $ErrorActionPreference = 'Stop'
-function Say($m) { $line = "$(Get-Date -Format HH:mm:ss) $m"; Write-Host $line; Add-Content -Path $Log -Value $line -Encoding UTF8 }
+function Say($m) {
+    $line = "$(Get-Date -Format HH:mm:ss) $m"
+    Write-Host $line
+    # Logging must never interrupt a write, even if someone has the log open
+    for ($try = 0; $try -lt 5; $try++) {
+        try {
+            $f = [IO.File]::Open($Log, 'Append', 'Write', 'ReadWrite')
+            $b = [Text.Encoding]::UTF8.GetBytes("$line`r`n"); $f.Write($b, 0, $b.Length); $f.Close()
+            return
+        } catch { Start-Sleep -Milliseconds 100 }
+    }
+}
 
 Add-Type -TypeDefinition @'
 using System;
@@ -69,6 +80,28 @@ public static class RawDisk {
 }
 '@
 
+# rpiboot's current bootcode.bin times out while sending start.elf to a Pi Zero W
+# (github.com/raspberrypi/usbboot/issues/357), so use the official files from before that change.
+function Get-BootFiles($folder) {
+    $files = @{ 'bootcode.bin' = 'a9190339a4b5e1e4c1cc40ab9ff319669b9823e789c7e35347be8cfe04cf9d45'
+                'start.elf' = 'c2646df7072d48c415ffd848bcdf417fe7eaac86ef7bc65add1354cfe8df159e' }
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    foreach ($name in $files.Keys) {
+        $path = Join-Path $folder $name
+        if (-not (Test-Path $path)) {
+            Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/raspberrypi/usbboot/20221215-105525/msd/$name" -OutFile $path
+        }
+        if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $files[$name]) { Remove-Item $path; throw "$name checksum mismatch" }
+    }
+}
+
+function Install-Driver($tool, $id, $folder, $extra = '') {
+    $options = "-n `"Raspberry Pi USB boot`" -v 0x0a5c -p 0x$id -t 0 -l 0 -o 60000 -d `"$folder`" $extra"
+    $p = Start-Process $tool -ArgumentList $options -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$folder.log" -RedirectStandardError "$folder.err"
+    Get-Content "$folder.log", "$folder.err" | Select-Object -Last 4 | ForEach-Object { Say "  $_" }
+    Say "  driver tool returned $($p.ExitCode)"
+}
+
 try {
     Say 'Checking files'
     if ((Get-FileHash $Image -Algorithm SHA256).Hash -ne $ImageSha256) { throw 'image checksum mismatch' }
@@ -82,18 +115,41 @@ try {
     }
     if (-not (Test-Path "$dir\rpiboot.exe")) { throw "rpiboot was not installed in $dir" }
 
-    $before = @(Get-Disk | ForEach-Object UniqueId)
-    Say 'Starting the Pi as a USB drive'
-    $boot = Start-Process "$dir\rpiboot.exe" -ArgumentList '-d', 'msd' -WorkingDirectory $dir -PassThru -WindowStyle Hidden
-    $disk = $null
-    for ($i = 0; $i -lt 90 -and -not $disk; $i++) {
-        Start-Sleep 1
-        $new = @(Get-Disk | Where-Object { $_.UniqueId -notin $before -and $_.BusType -eq 'USB' -and $_.Size -gt 0 })
-        if ($new.Count -gt 1) { throw 'more than one new USB disk appeared; unplug the others' }
-        if ($new.Count -eq 1) { $disk = $new[0] }
+    # The installer's own driver step can fail without saying so. The Pi needs two drivers:
+    # it changes its USB identity from 2763 to 2764 halfway through starting.
+    $ready = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.FriendlyName -match 'RPi|Raspberry' }).Count -gt 0
+    foreach ($id in '2763', '2764') {
+        if (-not (Select-String -Path "$env:windir\INF\oem*.inf" -Pattern "VID_0a5c&PID_$id" -SimpleMatch -Quiet)) {
+            Say "Installing the driver for $id"
+            Install-Driver "$dir\redist\wdi-simple.exe" $id "$dir\driver$id"
+        }
     }
-    if (-not $boot.HasExited) { $boot.Kill() }
-    if (-not $disk) { throw 'the SD card did not appear as a drive' }
+    for ($i = 0; $i -lt 20 -and -not $ready; $i++) {
+        $pi = Get-PnpDevice -PresentOnly | Where-Object InstanceId -match 'VID_0A5C&PID_276[34]' | Select-Object -First 1
+        if ($pi.Service -eq 'WinUSB') { break }
+        Start-Sleep 1
+    }
+    if (-not $ready -and -not $pi) { throw 'no Pi in USB boot mode; unplug it and plug it back in' }
+    if (-not $ready -and $pi.Service -ne 'WinUSB') { throw 'the Pi has no working driver' }
+
+    function Find-PiDisk {
+        $d = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.FriendlyName -match 'RPi|Raspberry' -and $_.Size -gt 0 })
+        if ($d.Count -gt 1) { throw 'more than one Raspberry Pi drive is connected; unplug the others' }
+        $d | Select-Object -First 1
+    }
+    $disk = Find-PiDisk
+    if (-not $disk) {
+        Say 'Starting the Pi as a USB drive'
+        Get-BootFiles "$dir\msd-2022"
+        $boot = Start-Process "$dir\rpiboot.exe" -ArgumentList '-v', '-d', 'msd-2022' -WorkingDirectory $dir -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$dir\rpiboot.log" -RedirectStandardError "$dir\rpiboot.err"
+        for ($i = 0; $i -lt 60 -and -not $disk; $i++) { Start-Sleep 1; $disk = Find-PiDisk }
+        if (-not $boot.HasExited) { $boot.Kill() }
+    }
+    if (-not $disk) {
+        Get-Content "$dir\rpiboot.log", "$dir\rpiboot.err" -Tail 15 | ForEach-Object { Say "  $_" }
+        throw 'the SD card did not appear as a drive'
+    }
     Say ("Found disk {0}: '{1}', {2:N1} GB" -f $disk.Number, $disk.FriendlyName, ($disk.Size / 1GB))
     if ($disk.FriendlyName -notmatch 'RPi|Raspberry') { throw 'new disk is not a Raspberry Pi; nothing was written' }
     if ($disk.IsBoot -or $disk.IsSystem -or $disk.Number -eq 0) { throw 'refusing to write to a system disk' }
