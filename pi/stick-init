@@ -1,0 +1,27 @@
+#!/bin/sh
+# First program the kernel starts (init= in cmdline.txt). Keeps the SD card read-only, so the stick
+# can be unplugged at any time: the running system writes to memory on top of the card, which stays
+# visible, read-only, at /card. stick-card saves things to it on purpose.
+# If anything here fails, the stick starts normally with a writable card.
+PATH=/usr/sbin:/usr/bin
+
+normal() {
+    echo "stick-init: $1; the card is writable" > /dev/kmsg
+    exec /sbin/init
+}
+
+[ -e /etc/claude-stick/writable ] && normal "asked for a normal start"
+modprobe overlay || normal "no overlay support"
+mount -t tmpfs -o mode=755,size=60% stick /mnt || normal "no memory file system"
+mkdir /mnt/changes /mnt/work /mnt/root
+mount -t overlay -o lowerdir=/,upperdir=/mnt/changes,workdir=/mnt/work overlay /mnt/root || { umount /mnt; normal "overlay failed"; }
+
+# The root is no longer a disk, and nothing should write to the boot partition either
+sed -i -e '/^[^#[:space:]]\+[[:space:]]\+\/[[:space:]]/d' \
+       -e '/[[:space:]]\/boot\/firmware[[:space:]]/s/defaults/ro,noatime,nofail/' \
+       -e '/[[:space:]]\/boot\/firmware[[:space:]]/s/[0-9]\+[[:space:]]*$/0/' /mnt/root/etc/fstab
+mkdir -p /mnt/root/card
+cd /mnt/root || normal "overlay is missing"
+mount --move /dev dev
+pivot_root . card || { mount --move dev /dev; cd /; normal "could not switch"; }
+exec chroot . /sbin/init < /dev/console > /dev/console 2>&1

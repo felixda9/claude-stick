@@ -1,0 +1,9 @@
+#!/bin/bash
+# Runs once on a freshly written card, while it is still writable: use the whole card, then restart
+# with the card protected. A file named "pair" on the boot partition makes the stick forget its laptop.
+set -uo pipefail
+growpart /dev/mmcblk0 2 && resize2fs /dev/mmcblk0p2
+[ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A
+rm -f /etc/claude-stick/writable
+sync
+systemctl --no-block reboot

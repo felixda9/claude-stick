@@ -1,0 +1,53 @@
+#!/bin/bash
+# The SD card is normally read-only. This is the one place that writes to it, for a moment.
+#   stick-card save [PATH...]   keep files or folders from the running system (default: settings)
+#   stick-card run COMMAND...   run a command while /card is writable
+#   stick-card store NAME       write stdin to /var/lib/claude-stick/NAME and print its SHA-256
+#   stick-card open | close     restart with a normal writable card (for apt), or go back
+set -euo pipefail
+# Run from memory: a script that is replaced while bash still has it open keeps the card busy
+[ -n "${STICK_CARD:-}" ] || STICK_CARD=1 exec bash -c "$(< "$0")" "$0" "$@"
+settings=(/etc/claude-stick /etc/wpa_supplicant /etc/ssh /etc/shadow /etc/machine-id /root/.ssh /var/lib/tailscale /var/lib/systemd/timesync)
+exec 9> /run/stick-card.lock
+flock 9
+
+protected() { mountpoint -q /card; }
+# Replaced files keep the card busy: for a moment in the memory layer's cache, and for as long as a
+# program that was replaced is still running. So clear the first, and keep trying for the second.
+lock() {
+    local try='sync -f /card; mount -o remount,ro /card 2>/dev/null || { echo 2 > /proc/sys/vm/drop_caches; mount -o remount,ro /card 2>/dev/null; }'
+    systemctl stop stick-card-lock 2>/dev/null || true
+    bash -c "$try" || systemd-run -q --unit=stick-card-lock --collect bash -c "until { $try; }; do sleep 3; done"
+}
+unlocked() {
+    if protected; then
+        trap lock EXIT
+        mount -o remount,rw /card
+    fi
+    "$@"
+}
+keep() {
+    local p
+    for p in "$@"; do
+        [[ $p == /?* ]] || { echo "not a full path: $p" >&2; return 2; }
+        if [ -e "$p" ]; then rsync -aR --delete --fsync "$p" /card/; else rm -rf "/card$p"; fi
+    done
+}
+
+store() {
+    local to; to=$(protected && echo /card || true)/var/lib/claude-stick
+    mkdir -p "$to"
+    rm -f "$to/$1.new"
+    tee "$to/$1.new" | sha256sum | cut -c1-64
+    mv "$to/$1.new" "$to/$1"
+}
+
+case "${1:-}" in
+    save) shift; [ $# -gt 0 ] || set -- "${settings[@]}"
+          if protected; then unlocked keep "$@"; else sync; fi ;;
+    run) shift; unlocked "$@" ;;
+    store) [[ $2 =~ ^[a-z0-9.-]+$ ]]; unlocked store "$2" ;;
+    open) unlocked touch "$(protected && echo /card)/etc/claude-stick/writable"; systemctl reboot ;;
+    close) rm -f /etc/claude-stick/writable; sync; systemctl reboot ;;
+    *) sed -n '2,7s/^# //p' "$0" >&2; exit 2 ;;
+esac
