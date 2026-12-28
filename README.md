@@ -33,7 +33,7 @@ The other computer needs no internet, no account and nothing installed.
 2. Open PowerShell on that computer and run:
 
    ```powershell
-   irm 10.55.0.1|iex
+   iex (irm 10.55.0.1)
    ```
 
 3. Ask Claude Code on your laptop to use the stick.
