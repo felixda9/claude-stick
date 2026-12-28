@@ -1,10 +1,17 @@
 # Claude Stick, laptop side.
-#   stick.ps1 setup         pair once, with the stick plugged into this laptop
-#   stick.ps1 find          show where the stick is
-#   stick.ps1 ssh [command] open a shell on the stick
-#   stick.ps1 tailscale     reach the stick from anywhere through your Tailscale network
-#   stick.ps1 mcp           used by Claude Code
-param([Parameter(Position = 0)][ValidateSet('setup', 'find', 'ssh', 'tailscale', 'mcp')][string]$Action = 'find',
+#   stick setup              pair a new stick, once, with it plugged into this laptop
+#   stick view               watch and control the computer's screen in your browser
+#   stick push FROM TO       copy a file or folder to the computer
+#   stick pull FROM TO       copy a file or folder from the computer
+#   stick doctor             check everything and say what to fix
+#   stick ssh [COMMAND]      open a shell on the stick itself
+#   stick tailscale          reach the stick from anywhere, and from your phone
+#   stick capture [NAME]     choose the HDMI capture card in this laptop
+#   stick rescue IMAGE       put the rescue drive on the stick
+#   stick update             install this folder's version on the stick
+#   stick find               show the stick's address
+# (Claude Code uses mcp and locate.)
+param([Parameter(Position = 0)][ValidateSet('help', 'setup', 'view', 'push', 'pull', 'doctor', 'ssh', 'tailscale', 'capture', 'rescue', 'update', 'find', 'mcp', 'locate')][string]$Action = 'help',
       [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
 $Key = "$HOME\.ssh\claude_stick"
@@ -21,6 +28,7 @@ function Read-Config {
     [pscustomobject]@{ hotspot = $null; password = $null; last = $null }
 }
 function Save-Config($c) { [IO.File]::WriteAllText($ConfigFile, ($c | ConvertTo-Json)) }
+function Set-Config($name, $value) { $c = Read-Config; $c | Add-Member -Force $name $value; Save-Config $c }
 
 function Get-SshArgs($address, [int]$timeout = 5) {
     # One fixed host key for the stick, whatever address it has today
@@ -29,16 +37,24 @@ function Get-SshArgs($address, [int]$timeout = 5) {
       '-o', 'StrictHostKeyChecking=yes', '-o', 'ServerAliveInterval=15', "root@$address")
 }
 
-# Try every address at once and return the first that answers on the SSH port
+# Try every address at once. The list goes from best to worst, and copying over Tailscale is several
+# times slower than Wi-Fi, so after the first answer the better ones get half a second more.
 function Test-Addresses([string[]]$addresses, [int]$timeoutMs = 2500) {
     $tries = foreach ($a in ($addresses | Where-Object { $_ } | Select-Object -Unique)) {
         $c = New-Object Net.Sockets.TcpClient
         [pscustomobject]@{ Address = $a; Client = $c; Task = $c.ConnectAsync($a, 22) }
     }
+    $grace = $null
     try {
         $end = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
         while ([DateTime]::UtcNow -lt $end) {
-            foreach ($t in $tries) { if ($t.Task.Status -eq 'RanToCompletion') { return $t.Address } }
+            foreach ($t in $tries) {
+                if ($t.Task.Status -eq 'RanToCompletion') {
+                    if ($t -eq @($tries)[0] -or $grace -and [DateTime]::UtcNow -gt $grace) { return $t.Address }
+                    if (-not $grace) { $grace = [DateTime]::UtcNow.AddMilliseconds(500); if ($grace -gt $end) { $end = $grace.AddMilliseconds(200) } }
+                    break
+                }
+            }
             Start-Sleep -Milliseconds 50
         }
     } finally { foreach ($t in $tries) { $t.Client.Close() } }
@@ -112,8 +128,8 @@ function Find-Stick([switch]$NoHotspot) {
     $found
 }
 
-# The password never leaves this computer, only the network key derived from it
-function New-WifiProfile($name, [string]$ssid, [string]$password, [int]$priority) {
+# "SSID KEY" in hex. The password never leaves this computer, only the network key derived from it.
+function Get-WifiKey([string]$ssid, [string]$password) {
     $raw = [Text.Encoding]::UTF8.GetBytes($ssid)
     if ($password -match '^[0-9a-fA-F]{64}$') { $psk = $password } else {
         # PBKDF2 by hand: the .NET class rejects network names shorter than 8 bytes
@@ -126,10 +142,7 @@ function New-WifiProfile($name, [string]$ssid, [string]$password, [int]$priority
         }
         $psk = -join ($out[0..31] | ForEach-Object { $_.ToString('x2') })
     }
-    @("[connection]", "id=$name", "uuid=$([guid]::NewGuid())", "type=wifi", "autoconnect=true", "autoconnect-priority=$priority", "autoconnect-retries=0", "",
-      "[wifi]", "mode=infrastructure", "ssid=$(($raw | ForEach-Object { "$_;" }) -join '')", "",
-      "[wifi-security]", "key-mgmt=wpa-psk", "pmf=1", "psk=$psk", "",
-      "[ipv4]", "method=auto", "", "[ipv6]", "method=auto", "") -join "`n"
+    (-join ($raw | ForEach-Object { $_.ToString('x2') })) + ' ' + $psk.ToLowerInvariant()
 }
 
 function Get-CurrentWifi {
@@ -150,22 +163,52 @@ function Get-CurrentWifi {
     } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
 }
 
-function Send-ToStick([string]$text, [string]$command) {
-    $a = Get-SshArgs $Usb
+function Send-ToStick([string]$text, [string]$command, $address = $Usb) {
+    $a = Get-SshArgs $address
     $text | & ssh.exe @a "tr -d '\r' | $command"
     if ($LASTEXITCODE) { throw "the stick refused: $command" }
 }
 
+# Give a new stick this laptop's key. It accepts only one, over the USB cable, and answers with its own identity.
+function Join-Stick {
+    if (-not (Test-Path $Key)) {
+        New-Item -ItemType Directory -Force (Split-Path $Key) | Out-Null
+        & ssh-keygen.exe -q -t ed25519 -N '""' -C claude-stick -f $Key
+        if ($LASTEXITCODE) { throw 'could not make an SSH key' }
+    }
+    Say 'Looking for the stick on USB...'
+    $state = $null
+    for ($end = [DateTime]::UtcNow.AddSeconds(150); -not $state; ) {
+        try { $state = Invoke-RestMethod "http://$Usb/pair" -TimeoutSec 4 -UseBasicParsing } catch {
+            if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { break }  # software from before pairing
+            if ([DateTime]::UtcNow -gt $end) { throw 'No stick on USB. Use the port marked USB (not PWR) and a data cable, and wait a minute.' }
+            Start-Sleep 1
+        }
+    }
+    if ($state -and -not $state.paired) {
+        $body = @{ key = (Get-Content "$Key.pub" -Raw).Trim() } | ConvertTo-Json
+        for ($try = 0; ; $try++) {
+            try { $r = Invoke-RestMethod "http://$Usb/pair" -Method Post -Body $body -ContentType 'application/json' -Headers @{ 'X-Claude-Stick' = 'pair' } -TimeoutSec 60 -UseBasicParsing; break }
+            catch { if ($try -ge 60) { throw 'The stick did not accept this laptop. Unplug it, plug it in again and repeat.' }; Say 'The stick is preparing itself...'; Start-Sleep 5 }
+        }
+        [IO.File]::WriteAllText("$Dir\known_hosts", "claude-stick $($r.host_key)`n")
+        [IO.File]::WriteAllText("$Key.console-password.txt", $r.console_password)
+        Say 'Paired: this laptop is now the only one the stick lets in'
+    } else {
+        # Already paired. Trust its identity now, while it is on the other end of a cable.
+        $scan = & cmd.exe /c "ssh-keyscan.exe -t ed25519 $Usb 2>nul" | Where-Object { $_ -match 'ssh-ed25519' } | Select-Object -First 1
+        if (-not $scan) { throw 'the stick did not send its SSH identity' }
+        [IO.File]::WriteAllText("$Dir\known_hosts", ($scan -replace '^\S+', 'claude-stick') + "`n")
+        $a = Get-SshArgs $Usb
+        & ssh.exe @a true
+        if ($LASTEXITCODE) { throw "This stick belongs to another laptop. To start over, put an empty file named 'pair' on the small partition of its SD card." }
+        Say 'Paired: yes'
+    }
+}
+
 function Install-Stick {
-    if (-not (Test-Path $Key)) { throw "SSH key not found: $Key" }
-    if (-not (Test-Addresses @($Usb) 5000)) { throw 'Plug the stick into this laptop first (its USB port, not PWR), wait a minute and try again.' }
+    Join-Stick
     $config = Read-Config
-
-    # Trust the stick's identity now, while it is on the other end of a cable
-    $scan = & cmd.exe /c "ssh-keyscan.exe -t ed25519 $Usb 2>nul" | Where-Object { $_ -match 'ssh-ed25519' } | Select-Object -First 1
-    if (-not $scan) { throw 'the stick did not send its SSH identity' }
-    [IO.File]::WriteAllText("$Dir\known_hosts", ($scan -replace '^\S+', 'claude-stick') + "`n")
-
     if (-not $config.hotspot) {
         $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
         $b = New-Object byte[] 24; $rng.GetBytes($b)
@@ -175,16 +218,16 @@ function Install-Stick {
         $config | Add-Member -Force password $random.Substring(4)
         Save-Config $config
     }
-    $folder = '/etc/NetworkManager/system-connections'
-    $save = "(umask 077; cat > $folder/{0}.nmconnection) && nmcli connection load $folder/{0}.nmconnection"
-    Send-ToStick (New-WifiProfile 'laptop' $config.hotspot $config.password 5) ($save -f 'laptop')
+    $country = (Get-ItemProperty 'HKCU:\Control Panel\International\Geo' -ErrorAction SilentlyContinue).Name
+    if ($country -notmatch '^[A-Z]{2}$') { $country = [Globalization.RegionInfo]::CurrentRegion.TwoLetterISORegionName }
+    Send-ToStick '' "stick-wifi country $country"
+    Send-ToStick (Get-WifiKey $config.hotspot $config.password) 'stick-wifi add laptop 5'
     Say 'Laptop hotspot: ready'
 
     $wifi = Get-CurrentWifi
     if ($wifi -and (Read-Host "Let the stick join '$($wifi.Ssid)' too? [Y/n]") -notmatch '^n') {
-        Send-ToStick (New-WifiProfile 'home' $wifi.Ssid $wifi.Password 10) ($save -f 'home')
-        $config | Add-Member -Force wifi $wifi.Ssid
-        Save-Config $config
+        Send-ToStick (Get-WifiKey $wifi.Ssid $wifi.Password) 'stick-wifi add home 10'
+        Set-Config wifi $wifi.Ssid
         Say 'Wi-Fi: ready'
     }
 
@@ -192,6 +235,7 @@ function Install-Stick {
         & cmd.exe /c 'claude mcp remove --scope user claude-stick >nul 2>&1'
         & claude mcp add --scope user claude-stick -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath mcp | Out-Null
         if ($LASTEXITCODE) { throw 'could not add the stick to Claude Code' }
+        (New-Bridge).Connect()
         Say 'Claude Code: ready'
     } else { Say 'Claude Code was not found. Install it and run setup again.' }
     Say 'Done. Plug the stick into any computer and ask Claude to use it.'
@@ -202,16 +246,122 @@ function Install-Tailscale {
     Say 'Open the link below to add the stick to your Tailscale network.'
     $ip = & ssh.exe @a stick-tailscale | Select-Object -Last 1
     if ($LASTEXITCODE -or $ip -notmatch '^100\.') { throw 'Tailscale did not start on the stick' }
-    $config = Read-Config
-    $config | Add-Member -Force tailscale $ip
-    Save-Config $config
-    Say "Done. The stick is $ip on your Tailscale network."
+    Set-Config tailscale $ip
+    Say "Done. The stick is $ip on your Tailscale network. For your phone, run 'stick view' and press Phone."
+}
+
+function Import-Bridge {
+    Add-Type -Path "$PSScriptRoot\bridge.cs" -ReferencedAssemblies System.Web.Extensions, System.Drawing, System.Core
+}
+function New-Link { New-Object Stick $PSCommandPath, ([string[]](Get-SshArgs 'ADDRESS')), $Dir }
+function New-Bridge {
+    Import-Bridge
+    New-Object Bridge (New-Link), ([Func[string]] { (Read-Config).capture })
+}
+
+function Copy-Files([scriptblock]$job) {
+    if (@($Rest).Count -ne 2) { throw "usage: stick $Action FROM TO" }
+    Import-Bridge
+    $copier = New-Object Copier (New-Link), ([Action[string, double]] {
+        param($text, $part)
+        if ($part -ge 0) { Write-Progress -Activity 'Copying' -Status $text -PercentComplete ([Math]::Min(100, 100 * $part)) } else { Say $text }
+    })
+    try { & $job $copier } catch { throw $_.Exception.GetBaseException().Message } finally { $copier.Dispose() }
+}
+
+function Show-Screen {
+    $a = Get-SshArgs (Find-Stick)
+    $secret = & ssh.exe @a stick-view
+    if ($LASTEXITCODE) { throw 'the stick has no live screen page; run: stick update' }
+    # Any free port, so a second window works too
+    $l = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0
+    $l.Start(); $port = $l.LocalEndpoint.Port; $l.Stop()
+    $job = Start-Process ssh.exe -PassThru -NoNewWindow -ArgumentList (@('-N', '-L', "127.0.0.1:${port}:127.0.0.1:8090", '-o', 'ExitOnForwardFailure=yes') +
+        ($a | ForEach-Object { if ($_ -match '[ "]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }))
+    try {
+        for ($i = 0; $i -lt 60 -and -not $job.HasExited; $i++) {
+            $c = New-Object Net.Sockets.TcpClient
+            try { $c.Connect('127.0.0.1', $port); break } catch { Start-Sleep -Milliseconds 250 } finally { $c.Close() }
+        }
+        if ($Rest -contains '-NoBrowser') { "http://localhost:$port/?k=$secret" } else { Start-Process "http://localhost:$port/?k=$secret" }
+        Say 'The screen is open in your browser. Keep this window open while you use it; Ctrl+C ends it.'
+        $job.WaitForExit()
+    } finally { if (-not $job.HasExited) { $job.Kill() } }
+}
+
+function Send-File($file, [string]$command, $address) {
+    # cmd passes files through untouched; PowerShell would treat them as text
+    $line = (Get-SshArgs $address | ForEach-Object { if ($_ -match '[ "]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' '
+    & cmd.exe /c "ssh.exe $line `"$command`" < `"$file`""
+    if ($LASTEXITCODE) { throw "the stick refused: $command" }
+}
+
+function Update-Stick {
+    $address = Find-Stick
+    $file = Join-Path $Dir 'update.tar'
+    & tar.exe -cf $file -C "$PSScriptRoot\.." pi target
+    try {
+        Send-File $file 'rm -rf /tmp/stick-new && mkdir /tmp/stick-new && tar xf - -C /tmp/stick-new && bash /tmp/stick-new/pi/install.sh && rm -rf /tmp/stick-new && systemctl restart stickd' $address
+    } finally { Remove-Item -LiteralPath $file }
+    Say 'Updated. If the helper was open on the computer, start it again there.'
+}
+
+function Install-Rescue {
+    if (@($Rest).Count -ne 1 -or -not (Test-Path -LiteralPath $Rest[0])) { throw 'usage: stick rescue IMAGE' }
+    $file = (Resolve-Path -LiteralPath $Rest[0]).ProviderPath
+    Say 'Copying. This takes a minute over USB and much longer over Wi-Fi...'
+    $sum = Send-File $file 'stick-card store rescue.img' (Find-Stick)
+    if ($sum -ne (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) { throw 'the image arrived damaged, try again' }
+    Say "Done. Ask Claude to switch the stick to rescue mode, or run: stick ssh stick-gadget rescue"
+}
+
+function Set-Capture {
+    Import-Bridge
+    $all = [Capture]::Devices()
+    if ($Rest) {
+        if ($Rest[0] -notin $all) { throw "not plugged in: $($Rest[0]). Found: $($all -join ', ')" }
+        Set-Config capture $Rest[0]
+    }
+    $all | ForEach-Object { if ($_ -eq (Read-Config).capture) { "* $_" } else { "  $_" } }
+}
+
+function Test-Everything {
+    $script:bad = 0
+    function Check($name, [scriptblock]$test, $fix) {
+        try { $r = & $test } catch { $r = $null }
+        if ($r) { "[ok]  $name$(if ($r -is [string]) { ": $r" })" } else { "[!!]  $name. $fix"; $script:bad++ }
+    }
+    Check 'SSH key' { Test-Path $Key } "Run 'stick setup' with the stick plugged into this laptop."
+    Check 'Claude Code' { (& cmd.exe /c 'claude mcp get claude-stick 2>&1') -match 'mcp' | Out-Null; $LASTEXITCODE -eq 0 } "Run 'stick setup' again."
+    $script:at = $null
+    Check 'Stick found' { $script:at = Find-Stick; $script:at } 'Plug it into a computer that is on and wait a minute.'
+    if ($script:at) {
+        $a = Get-SshArgs $script:at
+        $info = & ssh.exe @a 'echo in; findmnt -no OPTIONS /card | grep -q ^ro && echo safe; systemctl is-active stickd; iw dev wlan0 link | grep -q Connected && echo wifi; cat /sys/class/udc/*/state; test -d /sys/class/net/tailscale0 && echo tailscale; ss -tnH state established "( sport = :7000 )" | grep -q . && echo helper; test -e /card/var/lib/claude-stick/rescue.img && echo rescue'
+        Check 'Lets this laptop in' { $info -contains 'in' } "Plug it into this laptop and run 'stick setup'."
+        Check 'Safe to unplug' { $info -contains 'safe' } "Run 'stick update', then restart the stick."
+        Check 'Stick software' { $info -contains 'active' } "Run 'stick update'."
+        Check 'Wi-Fi' { $info -contains 'wifi' } "Run 'stick setup' again while this laptop is on your Wi-Fi."
+        Check 'Plugged into a computer' { $info -contains 'configured' } 'Use the port marked USB (not PWR) and a data cable.'
+        Check 'Helper running there' { $info -contains 'helper' } "On that computer: iex (irm $Usb) in PowerShell, or curl $Usb | sh on Linux and Mac."
+        "      Extras: Tailscale $(if ($info -contains 'tailscale') { 'yes' } else { 'no' }), rescue drive $(if ($info -contains 'rescue') { 'yes' } else { 'no' })"
+    }
+    if ($script:bad) { exit 1 }
 }
 
 switch ($Action) {
+    'help' { Get-Content $PSCommandPath | Select-Object -Skip 1 -First 11 | ForEach-Object { $_.TrimStart('#').TrimStart() } }
     'find' { Find-Stick -NoHotspot }
+    'locate' { Find-Stick }
     'ssh' { $a = Get-SshArgs (Find-Stick); & ssh.exe @a @Rest; exit $LASTEXITCODE }
-    'mcp' { $a = Get-SshArgs (Find-Stick); & ssh.exe -T @a stick-mcp; exit $LASTEXITCODE }
+    'mcp' { (New-Bridge).Run() }
     'setup' { Install-Stick }
+    'view' { Show-Screen }
+    'push' { Copy-Files { param($c) $c.ToComputer($Rest[0], $Rest[1]) } }
+    'pull' { Copy-Files { param($c) $c.FromComputer($Rest[0], $Rest[1]) } }
     'tailscale' { Install-Tailscale }
+    'update' { Update-Stick }
+    'rescue' { Install-Rescue }
+    'capture' { Set-Capture }
+    'doctor' { Test-Everything }
 }
