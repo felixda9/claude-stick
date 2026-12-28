@@ -1,0 +1,76 @@
+<h1 align="center">Claude Stick</h1>
+
+<p align="center">Plug it into any computer and let Claude Code on your laptop take care of it.</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Raspberry%20Pi-Zero%20W-C51A4A?style=flat-square" alt="Raspberry Pi Zero W">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/status-in%20progress-d97757?style=flat-square" alt="In progress">
+  <img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT license">
+</p>
+
+<p align="center"><img src="assets/diagram.svg" alt="Your laptop connects to the stick over Wi-Fi, and the stick plugs into any computer by USB" width="760"></p>
+
+> [!NOTE]
+> Early work in progress. Not tested on real hardware yet.
+
+## How it works
+
+- The stick shows up as a keyboard, mouse, serial port and network adapter.
+- It opens a small helper on the computer, in a window you can see.
+- Claude works through that helper as the logged-in user.
+
+The other computer needs no internet, no account and no setup.
+
+## Progress
+
+- [x] USB keyboard, mouse, serial and network
+- [x] SD card image
+- [x] Windows helper: commands, files, screenshots
+- [ ] First run on a real Pi
+- [ ] Claude Code connection (MCP)
+- [ ] Wi-Fi pairing
+- [ ] Live screen and control from a laptop or phone
+- [ ] BIOS and login screens, with an HDMI capture card
+- [ ] Linux and macOS helpers
+
+## Build it
+
+You need a Pi Zero W, a microSD card and a USB data cable. Run these on Linux or WSL.
+
+1. Download and extract [Raspberry Pi OS Lite (32-bit)](https://www.raspberrypi.com/software/operating-systems/).
+2. Make a key and a console password:
+
+   ```bash
+   ssh-keygen -t ed25519 -f claude_stick
+   openssl rand -hex 10 > password.txt
+   ```
+
+3. Build the image:
+
+   ```bash
+   sudo bash image/build.sh raspios-lite.img stick.img claude_stick.pub password.txt
+   ```
+
+4. Write `stick.img` to the card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
+5. Plug the Pi's **USB** port (not **PWR**) into a computer and connect:
+
+   ```bash
+   ssh -i claude_stick root@10.55.0.1
+   ```
+
+## Test the helper
+
+On Windows:
+
+```powershell
+python tests\test_helper_windows.py
+```
+
+## Safety
+
+Only use it on computers you own or are allowed to manage. Access to the stick is by SSH key only, and closing the helper window disconnects it.
+
+## License
+
+[MIT](LICENSE). Unofficial project, not affiliated with Anthropic.

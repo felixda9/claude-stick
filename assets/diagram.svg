@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="Your laptop running Claude Code connects over Wi-Fi to the stick, which plugs into any computer by USB">
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; text-anchor: middle; }
+    .name { font-size: 18px; font-weight: 600; fill: #f0ede8; }
+    .sub { font-size: 14px; fill: #a29c94; }
+    .link { font-size: 14px; font-weight: 600; fill: #e08a6d; }
+    .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 12px; text-anchor: start; }
+  </style>
+  <rect width="880" height="300" rx="16" fill="#1b1a18"/>
+
+  <!-- laptop -->
+  <g transform="translate(60 72)">
+    <rect x="15" y="0" width="150" height="98" rx="8" fill="#262421" stroke="#57524b" stroke-width="2"/>
+    <path d="M0 106h180l-8 12H8z" fill="#57524b"/>
+    <text class="mono" x="29" y="34" fill="#e08a6d">&gt; fix the wifi</text>
+    <text class="mono" x="29" y="56" fill="#a29c94">on this PC</text>
+    <rect x="29" y="70" width="8" height="14" fill="#e08a6d"/>
+  </g>
+  <text class="name" x="150" y="226">Your laptop</text>
+  <text class="sub" x="150" y="248">Claude Code</text>
+
+  <!-- wifi link -->
+  <path d="M262 126h100" stroke="#e08a6d" stroke-width="2.5" stroke-dasharray="2 8" stroke-linecap="round"/>
+  <text class="link" x="312" y="106">Wi-Fi</text>
+
+  <!-- stick -->
+  <g transform="translate(384 96)">
+    <rect x="0" y="0" width="94" height="60" rx="8" fill="#d97757"/>
+    <rect x="94" y="14" width="30" height="32" rx="2" fill="#c9c4bc"/>
+    <rect x="103" y="21" width="12" height="6" fill="#57524b"/>
+    <rect x="103" y="33" width="12" height="6" fill="#57524b"/>
+    <rect x="16" y="16" width="28" height="28" rx="3" fill="#1b1a18"/>
+    <circle cx="72" cy="30" r="5" fill="#fbe9e2"/>
+  </g>
+  <text class="name" x="440" y="226">Claude Stick</text>
+  <text class="sub" x="440" y="248">Raspberry Pi Zero W</text>
+
+  <!-- usb link -->
+  <path d="M526 126h92" stroke="#e08a6d" stroke-width="2.5" stroke-linecap="round"/>
+  <text class="link" x="572" y="106">USB</text>
+
+  <!-- target -->
+  <g transform="translate(640 66)">
+    <rect x="0" y="0" width="180" height="104" rx="8" fill="#262421" stroke="#57524b" stroke-width="2"/>
+    <path d="M78 104h24v14h20v6H58v-6h20z" fill="#57524b"/>
+    <text class="mono" x="16" y="34" fill="#a29c94">no network</text>
+    <text class="mono" x="16" y="56" fill="#a29c94">no setup</text>
+    <text class="mono" x="16" y="78" fill="#8fbf8a">connected</text>
+  </g>
+  <text class="name" x="730" y="226">Any computer</text>
+  <text class="sub" x="730" y="248">Commands, files, screen, keyboard</text>
+</svg>
