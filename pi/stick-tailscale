@@ -1,5 +1,5 @@
 #!/bin/bash
-# Put the stick on your Tailscale network, so your laptop can reach it from anywhere.
+# Put the stick on your Tailscale network, so your laptop and phone can reach it from anywhere.
 # Prints a login link the first time, then the stick's Tailscale address.
 set -euo pipefail
 version=1.106.6
@@ -20,4 +20,8 @@ fi
 systemctl enable --now tailscaled 2>/dev/null
 # The stick is only ever a destination: leave its DNS, routes and firewall alone
 tailscale up --hostname=claudestick --accept-dns=false --accept-routes=false --netfilter-mode=off >&2
+# The live screen page listens on the stick itself only; this lets your own devices open it
+tailscale serve --bg --tcp 8090 tcp://127.0.0.1:8090 > /dev/null
+sleep 1
+stick-card save /usr/bin/tailscale /usr/sbin/tailscaled /etc/default/tailscaled /etc/systemd/system /var/lib/tailscale
 tailscale ip -4

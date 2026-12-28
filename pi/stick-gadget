@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -IS
 """Make the Pi's USB port appear as several devices to the target computer.
 
-Usage: stick-gadget full|keyboard|setup|off
+Usage: stick-gadget full|keyboard|rescue|setup|boot|off
 
   full      keyboard + absolute mouse + serial port + network adapter
   keyboard  boot keyboard only, for BIOS/UEFI screens that reject composite devices
+  rescue    bootable USB drive (read-only) + keyboard + network adapter
+  boot      the mode chosen last, used when the stick starts
   setup     serial port + network adapter only (automatic fallback if full fails)
 """
 import os
@@ -34,7 +36,10 @@ MODES = {
     "full": (1, ["ncm", "acm", "keyboard", "mouse"]),
     "keyboard": (2, ["keyboard"]),
     "setup": (3, ["ncm", "acm"]),
+    "rescue": (4, ["drive", "ncm", "keyboard"]),
 }
+MODE_FILE = "/etc/claude-stick/usb-mode"
+RESCUE = "var/lib/claude-stick/rescue.img"
 
 
 def write(path, value):
@@ -107,6 +112,14 @@ def add_function(kind, serial):
         if os.path.exists(compat):
             write(compat, "WINNCM")
         return f
+    if kind == "drive":
+        f = G + "/functions/mass_storage.rescue"
+        os.mkdir(f)
+        write(f + "/lun.0/ro", 1)
+        write(f + "/lun.0/removable", 1)
+        write(f + "/lun.0/inquiry_string", "Claude  Rescue drive    1.0 ")
+        write(f + "/lun.0/file", next(p for p in ("/card/" + RESCUE, "/" + RESCUE) if os.path.exists(p)))
+        return f
     raise ValueError(kind)
 
 
@@ -161,6 +174,14 @@ def main():
     if mode == "off":
         teardown()
         return 0
+    if mode == "boot":
+        try:
+            with open(MODE_FILE) as f:
+                mode = f.read().strip()
+        except OSError:
+            mode = "full"
+        if mode not in MODES:
+            mode = "full"
     if mode not in MODES:
         print(__doc__, file=sys.stderr)
         return 2
@@ -168,10 +189,14 @@ def main():
         setup(mode)
     except Exception as e:
         print("stick-gadget: mode %s failed: %r" % (mode, e), file=sys.stderr)
-        if mode == "setup":
+        for mode in ("full", "setup"):
+            try:
+                setup(mode)
+                break
+            except Exception as again:
+                print("stick-gadget: mode %s failed: %r" % (mode, again), file=sys.stderr)
+        else:
             return 1
-        setup("setup")
-        mode = "setup"
     print("stick-gadget: running in mode", mode)
     return 0
 

@@ -10,7 +10,7 @@ Conflicts=shutdown.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/sbin/modprobe libcomposite
-ExecStart=/usr/local/sbin/stick-gadget full
+ExecStart=/usr/local/sbin/stick-gadget boot
 ExecStop=/usr/local/sbin/stick-gadget off
 
 [Install]
