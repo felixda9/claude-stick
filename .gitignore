@@ -1,0 +1,10 @@
+*.img
+*.img.xz
+*.log
+__pycache__/
+
+# keys and passwords
+claude_stick
+claude_stick.pub
+password.txt
+*console-password*
