@@ -17,31 +17,44 @@
 </p>
 
 > [!NOTE]
-> Early work in progress. Not tested on real hardware yet.
+> Work in progress. Commands, files, screenshots and the mouse work on a real Pi Zero W with Windows 11.
 
 ## How it works
 
 - The stick shows up as a keyboard, mouse, serial port and network adapter.
-- It opens a small helper on the computer, in a window you can see.
+- A small helper runs on the computer, in a window you can see.
 - Claude works through that helper as the logged-in user.
 
-The other computer needs no internet, no account and no setup.
+The other computer needs no internet, no account and nothing installed.
+
+## Use it
+
+1. Plug the stick into a computer and wait about a minute.
+2. Open PowerShell on that computer and run:
+
+   ```powershell
+   irm 10.55.0.1|iex
+   ```
+
+3. Ask Claude Code on your laptop to use the stick.
+
+Close the helper window to disconnect.
 
 ## Progress
 
 - [x] USB keyboard, mouse, serial and network
-- [x] SD card image
-- [x] Windows helper: commands, files, screenshots
-- [ ] First run on a real Pi
-- [ ] Claude Code connection (MCP)
-- [ ] Wi-Fi pairing
+- [x] Commands, files, screenshots and mouse on Windows
+- [x] Claude Code connection (MCP)
+- [x] Home Wi-Fi
+- [ ] Private laptop hotspot, for use anywhere
+- [ ] Helper that opens by itself
 - [ ] Live screen and control from a laptop or phone
 - [ ] BIOS and login screens, with an HDMI capture card
 - [ ] Linux and macOS helpers
 
 ## Build it
 
-You need a Pi Zero W, a microSD card and a USB data cable. Run these on Linux or WSL.
+You need a Pi Zero W, a microSD card and a USB data cable. Run these on Ubuntu or WSL.
 
 1. Download and extract [Raspberry Pi OS Lite (32-bit)](https://www.raspberrypi.com/software/operating-systems/).
 2. Make a key and a console password:
@@ -58,10 +71,11 @@ You need a Pi Zero W, a microSD card and a USB data cable. Run these on Linux or
    ```
 
 4. Write `stick.img` to the card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
-5. Plug the Pi's **USB** port (not **PWR**) into a computer and connect:
+5. Copy `claude_stick` to the `.ssh` folder in your Windows user folder.
+6. Plug the Pi's **USB** port (not **PWR**) into your laptop, wait a minute and run:
 
-   ```bash
-   ssh -i claude_stick root@10.55.0.1
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File laptop\stick.ps1 setup
    ```
 
 ## Test the helper
