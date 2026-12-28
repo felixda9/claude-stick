@@ -2,17 +2,16 @@
 Description=Claude Stick USB devices (keyboard, mouse, serial, network)
 DefaultDependencies=no
 Requires=sys-kernel-config.mount
-After=sys-kernel-config.mount systemd-modules-load.service local-fs.target
-Before=systemd-networkd.service
+After=sys-kernel-config.mount
+Before=sysinit.target systemd-networkd.service shutdown.target
 Conflicts=shutdown.target
-Before=shutdown.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/usr/sbin/modprobe -a dwc2 libcomposite
+ExecStartPre=-/usr/sbin/modprobe libcomposite
 ExecStart=/usr/local/sbin/stick-gadget full
 ExecStop=/usr/local/sbin/stick-gadget off
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target
