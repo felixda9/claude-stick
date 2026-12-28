@@ -1,6 +1,9 @@
 [Unit]
 Description=Claude Stick tools
-After=stick-gadget.service
+DefaultDependencies=no
+After=stick-gadget.service local-fs.target
+Before=shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 ExecStart=/usr/local/sbin/stickd

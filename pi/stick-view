@@ -1,0 +1,4 @@
+#!/bin/sh
+# Print the secret part of the live screen's address
+until curl -s -o /dev/null http://127.0.0.1:8090/; do sleep 1; done
+cat /etc/claude-stick/view.key

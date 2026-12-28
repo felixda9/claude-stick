@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Claude Stick</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #16171a; --bar: #1f2125; --line: #33363c; --text: #e9e7e2; --dim: #9b9ca1; --on: #d97757; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+  header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--bar); }
+  header { border-bottom: 1px solid var(--line); padding-top: max(8px, env(safe-area-inset-top)); }
+  footer { border-top: 1px solid var(--line); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 auto 0 0; overflow-wrap: anywhere; }
+  h1 small { font-weight: 400; color: var(--dim); margin-left: 6px; font-size: 13px; }
+  button, select, input { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 7px; min-height: 36px; padding: 4px 11px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--dim); }
+  button[aria-pressed=true] { background: var(--on); border-color: var(--on); color: #1b1310; font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--on); outline-offset: 1px; }
+  select option { background: var(--bar); }
+  main { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
+  #img, #cam { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  main.control { cursor: crosshair; touch-action: none; }
+  #note { max-width: 32em; padding: 24px; text-align: center; color: var(--dim); position: relative; }
+  #text { flex: 1; min-width: 9em; }
+  dialog { background: var(--bar); color: var(--text); border: 1px solid var(--line); border-radius: 12px; max-width: 22em; padding: 20px; }
+  dialog::backdrop { background: #000a; }
+  dialog canvas { display: block; width: 100%; image-rendering: pixelated; border-radius: 6px; margin: 12px 0; }
+  dialog p { margin: 0 0 8px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) { #text { flex-basis: 100%; } }
+</style>
+
+<header>
+  <h1><span id="name">Claude Stick</span><small id="rate"></small></h1>
+  <select id="source" aria-label="Picture" hidden><option value="stick">Helper on the computer</option></select>
+  <select id="size" aria-label="Quality"><option value="1000,40">Fast</option><option value="1400,55" selected>Normal</option><option value="1920,70">Sharp</option></select>
+  <button id="control" aria-pressed="false">Control</button>
+  <button id="phone" hidden>Phone</button>
+  <button id="full">Full screen</button>
+</header>
+<main id="stage">
+  <img id="img" alt="Screen of the computer" hidden>
+  <video id="cam" autoplay muted playsinline hidden></video>
+  <p id="note">Connecting…</p>
+</main>
+<footer id="keys" hidden>
+  <input id="text" placeholder="Type here, Enter sends" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Text to type">
+  <button data-k="enter">Enter</button><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="backspace">⌫</button>
+  <button data-k="up" aria-label="Up">↑</button><button data-k="down" aria-label="Down">↓</button><button data-k="left" aria-label="Left">←</button><button data-k="right" aria-label="Right">→</button>
+  <button data-k="win">Win</button><button data-k="f2">F2</button><button data-k="f12">F12</button><button data-k="del">Del</button><button data-k="ctrl+alt+del">Ctrl Alt Del</button>
+</footer>
+<dialog id="qr">
+  <p>Scan this with a phone that is signed in to your Tailscale network.</p>
+  <canvas id="code"></canvas>
+  <p>Anyone with this code and access to your Tailscale network can see and control the computer.</p>
+  <button id="close">Close</button>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id), stage = $('stage'), img = $('img'), cam = $('cam');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let state = {}, control = false, card = null, times = [];
+
+function note(text) { $('note').textContent = text; $('note').hidden = !text; if (text) img.hidden = true; }
+
+// ---- picture from the helper: ask for the next one as soon as this one arrived
+async function watch() {
+  let n = 0, old = '';
+  for (;;) {
+    if (card || document.hidden) { await sleep(400); continue; }
+    try {
+      const [w, q] = $('size').value.split(',');
+      const r = await fetch(`frame?n=${n}&w=${w}&q=${q}`);
+      if (r.status === 200) {
+        n = +r.headers.get('X-Frame');
+        const url = URL.createObjectURL(await r.blob());
+        if (card) { URL.revokeObjectURL(url); continue; }
+        img.src = url;
+        await img.decode().catch(() => {});
+        if (old) URL.revokeObjectURL(old);
+        old = url; img.hidden = false; note('');
+        times.push(performance.now());
+      } else if (r.status === 204) {
+        n = 0;
+      } else if (r.status === 403) {
+        note(await r.text()); return;
+      } else {
+        n = 0; note((await r.json()).error); await sleep(2000);
+      }
+    } catch { n = 0; note('Lost the stick. Trying again…'); await sleep(2000); }
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('state');
+    if (r.ok) {
+      state = await r.json();
+      $('name').textContent = state.computer || 'Claude Stick';
+      $('phone').hidden = !state.phone;
+    }
+  } catch {}
+  const now = performance.now();
+  times = times.filter(t => now - t < 5000);
+  $('rate').textContent = !card && times.length > 1 ? `${(times.length / 5).toFixed(1)} pictures/s` : '';
+  setTimeout(refresh, 3000);
+}
+
+// ---- picture from an HDMI capture card in this computer (works for the BIOS and login screens)
+async function listCards() {
+  if (!navigator.mediaDevices || !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  $('source').length = 1;
+  list.forEach((d, i) => $('source').add(new Option(d.label || `Capture card or camera ${i + 1}`, d.deviceId || 'any')));
+  $('source').hidden = !list.length;
+}
+$('source').onchange = async () => {
+  if (card) card.getTracks().forEach(t => t.stop());
+  card = null; cam.hidden = true;
+  const id = $('source').value;
+  if (id === 'stick') { note('Connecting…'); return; }
+  try {
+    const want = { width: { ideal: 1920 }, height: { ideal: 1080 }, ...(id === 'any' ? {} : { deviceId: { exact: id } }) };
+    card = await navigator.mediaDevices.getUserMedia({ video: want });
+    const real = card.getVideoTracks()[0].getSettings().deviceId;
+    cam.srcObject = card; cam.hidden = false; img.hidden = true; note('');
+    await listCards(); $('source').value = real;
+  } catch (e) { $('source').value = 'stick'; note('That picture could not be opened: ' + e.message); }
+};
+
+// ---- control
+let waiting = null, busy = false;
+async function send(m) {
+  const r = await fetch('input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) });
+  if (!r.ok) $('rate').textContent = (await r.json()).error;
+}
+// Only the newest pointer position matters, but no click may be lost
+const clicks = [];
+async function pump() {
+  if (busy) return;
+  busy = true;
+  try { while (clicks.length || waiting) { const m = clicks.shift() || waiting; if (m === waiting) waiting = null; await send(m); } } catch {}
+  busy = false;
+}
+function place(e) {
+  const el = card ? cam : img, w = card ? cam.videoWidth : img.naturalWidth, h = card ? cam.videoHeight : img.naturalHeight;
+  if (!w) return null;
+  const b = el.getBoundingClientRect(), s = Math.min(b.width / w, b.height / h);
+  const x = (e.clientX - b.left - (b.width - w * s) / 2) / (w * s), y = (e.clientY - b.top - (b.height - h * s) / 2) / (h * s);
+  return x < 0 || y < 0 || x > 1 || y > 1 ? null : { x, y };
+}
+const mouseWorks = () => control && (card || state.screens <= 1);
+function pointer(e, always) {
+  const p = mouseWorks() && place(e);
+  if (!p) return;
+  e.preventDefault();
+  const m = { do: 'mouse', ...p, buttons: e.type === 'pointerup' ? e.buttons : e.buttons & 7 };
+  if (always) { waiting = null; clicks.push(m); } else waiting = m;
+  pump();
+}
+stage.addEventListener('pointerdown', e => { if (control) { $('text').blur(); stage.setPointerCapture(e.pointerId); } pointer(e, true); });
+stage.addEventListener('pointerup', e => pointer(e, true));
+stage.addEventListener('pointermove', e => pointer(e, false));
+stage.addEventListener('contextmenu', e => { if (control) e.preventDefault(); });
+stage.addEventListener('wheel', e => {
+  const p = mouseWorks() && place(e);
+  if (p) { e.preventDefault(); clicks.push({ do: 'mouse', ...p, wheel: e.deltaY > 0 ? -1 : 1 }); pump(); }
+}, { passive: false });
+
+// Physical keys go through as they are, so the computer's own keyboard layout applies
+const CODES = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49,
+  Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57, PrintScreen: 70, ScrollLock: 71, Pause: 72, Insert: 73,
+  Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, NumLock: 83, NumpadDivide: 84,
+  NumpadMultiply: 85, NumpadSubtract: 86, NumpadAdd: 87, NumpadEnter: 88, Numpad0: 98, NumpadDecimal: 99, IntlBackslash: 100, ContextMenu: 101, IntlRo: 135 };
+for (let i = 0; i < 26; i++) CODES['Key' + String.fromCharCode(65 + i)] = 4 + i;
+for (let i = 1; i < 10; i++) { CODES['Digit' + i] = 29 + i; CODES['Numpad' + i] = 88 + i; }
+CODES.Digit0 = 39;
+for (let i = 1; i < 13; i++) CODES['F' + i] = 57 + i;
+const MODS = { ControlLeft: 1, ShiftLeft: 2, AltLeft: 4, MetaLeft: 8, ControlRight: 16, ShiftRight: 32, AltRight: 64, MetaRight: 128 };
+const down = new Set();
+function report() {
+  let mods = 0; const keys = [];
+  for (const c of down) if (c in MODS) mods |= MODS[c]; else keys.push(CODES[c]);
+  clicks.push({ do: 'keys', mods, keys: keys.slice(0, 6) }); pump();
+}
+const typing = e => !control || e.target.matches('input, select, dialog *');
+addEventListener('keydown', e => { if (typing(e) || !(e.code in CODES || e.code in MODS)) return; e.preventDefault(); if (!down.has(e.code)) { down.add(e.code); report(); } });
+addEventListener('keyup', e => { if (down.delete(e.code)) { e.preventDefault(); report(); } });
+addEventListener('blur', () => { if (down.size) { down.clear(); report(); } });
+
+$('control').onclick = () => {
+  control = !control;
+  $('control').setAttribute('aria-pressed', control);
+  $('control').blur();
+  stage.classList.toggle('control', control);
+  $('keys').hidden = !control;
+  if (control && !card && state.screens > 1) $('rate').textContent = 'Keyboard only: this computer has several screens';
+};
+$('keys').onclick = e => { const k = e.target.dataset.k; if (k) { clicks.push({ do: 'press', keys: k }); pump(); } };
+$('text').onkeydown = e => {
+  if (e.key !== 'Enter') return;
+  clicks.push({ do: 'type', text: $('text').value + ($('text').value ? '' : '\n') }); $('text').value = ''; pump();
+};
+$('full').onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await document.documentElement.requestFullscreen();
+  navigator.keyboard?.lock?.().catch(() => {});
+};
+if (!document.documentElement.requestFullscreen) $('full').hidden = true;
+
+// ---- QR code: byte mode, error correction L, versions 1 to 5 (one block each)
+function qr(text) {
+  const data = new TextEncoder().encode(text), v = [17, 32, 53, 78, 106].findIndex(n => data.length <= n) + 1;
+  const total = [19, 34, 55, 80, 108][v - 1], ecc = [7, 10, 15, 20, 26][v - 1], size = 17 + 4 * v;
+  let bits = '0100' + data.length.toString(2).padStart(8, '0') + [...data].map(b => b.toString(2).padStart(8, '0')).join('');
+  bits += '0'.repeat(Math.min(4, total * 8 - bits.length)); bits += '0'.repeat(-bits.length & 7);
+  const words = bits.match(/.{8}/g).map(b => parseInt(b, 2));
+  for (let pad = 0xEC; words.length < total; pad ^= 0xEC ^ 0x11) words.push(pad);
+  const mul = (a, b) => { let r = 0; for (let i = 7; i >= 0; i--) { r = r << 1 ^ (r >> 7) * 0x11D; r ^= (b >> i & 1) * a; } return r; };
+  const gen = Array(ecc).fill(0); gen[ecc - 1] = 1;
+  for (let i = 0, root = 1; i < ecc; i++, root = mul(root, 2)) for (let j = 0; j < ecc; j++) gen[j] = mul(gen[j], root) ^ (gen[j + 1] || 0);
+  const rest = Array(ecc).fill(0);
+  for (const w of words) { const f = w ^ rest.shift(); rest.push(0); gen.forEach((g, i) => rest[i] ^= mul(g, f)); }
+  const all = [...words, ...rest], m = Array.from({ length: size }, () => Array(size).fill(null));
+  const set = (x, y, on) => { if (x >= 0 && y >= 0 && x < size && y < size) m[y][x] = { on: !!on, fixed: true }; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) { const d = Math.max(Math.abs(x), Math.abs(y)); set(cx + x, cy + y, d !== 2 && d !== 4); }
+  if (v > 1) for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) set(size - 7 + x, size - 7 + y, Math.max(Math.abs(x), Math.abs(y)) !== 1);
+  let rem = 0b01000; for (let i = 0; i < 10; i++) rem = rem << 1 ^ (rem >> 9) * 0x537;
+  const f = (0b01000 << 10 | rem) ^ 0x5412, bit = i => f >> i & 1;
+  for (let i = 0; i < 6; i++) set(8, i, bit(i));
+  set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+  for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+  for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+  for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+  set(8, size - 8, 1);
+  let i = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let n = 0; n < size; n++) for (let j = 0; j < 2; j++) {
+      const x = right - j, y = (right + 1 & 2) === 0 ? size - 1 - n : n;
+      if (m[y][x]) continue;
+      m[y][x] = { on: !!((all[i >> 3] >> 7 - (i & 7) & 1) ^ (x + y) % 2 === 0) }; i++;
+    }
+  }
+  return m.map(row => row.map(c => c.on));
+}
+$('phone').onclick = () => {
+  const m = qr(state.phone), c = $('code'), g = c.getContext('2d'), n = m.length + 8;
+  c.width = c.height = n * 8; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+  m.forEach((row, y) => row.forEach((on, x) => on && g.fillRect((x + 4) * 8, (y + 4) * 8, 8, 8)));
+  $('qr').showModal();
+};
+$('close').onclick = () => $('qr').close();
+
+refresh(); listCards(); watch();
+</script>
+</html>
