@@ -36,6 +36,11 @@ sed -i '1s/$/ modules-load=dwc2/' "$r/boot/firmware/cmdline.txt"
 put "$here/pi/stick-gadget" /usr/local/sbin/stick-gadget 755
 put "$here/pi/stick-gadget.service" /etc/systemd/system/stick-gadget.service 644
 enable stick-gadget.service multi-user.target /etc/systemd/system/stick-gadget.service
+put "$here/pi/stickd" /usr/local/sbin/stickd 755
+put "$here/pi/stick-mcp" /usr/local/bin/stick-mcp 755
+put "$here/pi/stickd.service" /etc/systemd/system/stickd.service 644
+put "$here/target/helper.ps1" /usr/local/share/claude-stick/helper.ps1 644
+enable stickd.service multi-user.target /etc/systemd/system/stickd.service
 
 # USB network: fixed address and DHCP, but no router or DNS so the target keeps its own
 mkdir -p "$r/etc/systemd/network" "$r/etc/NetworkManager/conf.d"

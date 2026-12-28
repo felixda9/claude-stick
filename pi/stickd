@@ -1,0 +1,490 @@
+#!/usr/bin/python3 -Iu
+"""Claude Stick daemon: MCP tools on one side, the target computer on the other.
+
+/run/stickd.sock   MCP clients (stick-mcp over SSH), one JSON message per line
+10.55.0.1:80       serves the helper script to the target over USB
+10.55.0.1:7000     the running helper connects back here
+"""
+import base64
+import http.server
+import itertools
+import json
+import os
+import queue
+import socket
+import subprocess
+import threading
+import time
+
+USB_IP = "10.55.0.1"
+SHARE = "/usr/local/share/claude-stick"
+SOCK = "/run/stickd.sock"
+MODE_FILE = "/run/stick-mode"
+
+# ---------------------------------------------------------------- keyboard and mouse
+
+MODS = {"ctrl": 1, "shift": 2, "alt": 4, "win": 8, "cmd": 8, "super": 8, "altgr": 64}
+KEYS = {"enter": 40, "esc": 41, "escape": 41, "backspace": 42, "tab": 43, "space": 44, "capslock": 57,
+        "printscreen": 70, "scrolllock": 71, "pause": 72, "insert": 73, "home": 74, "pageup": 75, "delete": 76, "del": 76,
+        "end": 77, "pagedown": 78, "right": 79, "left": 80, "down": 81, "up": 82, "numlock": 83, "menu": 101}
+KEYS.update({"f%d" % i: 57 + i for i in range(1, 13)})
+KEYS.update({c: 4 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
+KEYS.update({c: 30 + i for i, c in enumerate("1234567890")})
+US = {}
+for plain, shifted, code in (("-", "_", 45), ("=", "+", 46), ("[", "{", 47), ("]", "}", 48), ("\\", "|", 49), (";", ":", 51),
+                             ("'", '"', 52), ("`", "~", 53), (",", "<", 54), (".", ">", 55), ("/", "?", 56)):
+    US[plain], US[shifted] = (0, code), (2, code)
+    KEYS[plain] = code
+US.update({c: (2, 30 + i) for i, c in enumerate("!@#$%^&*()")})
+US.update({c: (0, KEYS[c]) for c in "abcdefghijklmnopqrstuvwxyz1234567890"})
+US.update({c.upper(): (2, KEYS[c]) for c in "abcdefghijklmnopqrstuvwxyz"})
+US.update({" ": (0, 44), "\n": (0, 40), "\t": (0, 43)})
+KEYPAD = {"0": 98, **{str(i): 88 + i for i in range(1, 10)}}
+
+
+class Input:
+    """USB keyboard and mouse. The kernel numbers hidg devices in creation order."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+
+    def _send(self, dev, report):
+        # A sleeping or missing host never collects the report, so do not block forever.
+        end = time.monotonic() + 3
+        fd = os.open(dev, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            while True:
+                try:
+                    os.write(fd, report)
+                    return
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise RuntimeError("the computer is not accepting USB input (asleep, off or unplugged?)")
+                    time.sleep(0.002)
+        finally:
+            os.close(fd)
+
+    def keys(self, mods, *codes):
+        self._send("/dev/hidg0", bytes([mods, 0, *codes, *([0] * (6 - len(codes)))]))
+
+    def tap(self, mods, code):
+        self.keys(mods, code)
+        time.sleep(0.008)
+        self.keys(0)
+        time.sleep(0.008)
+
+    def combo(self, text):
+        mods, codes = 0, []
+        for part in text.lower().replace("++", "+plus").split("+"):
+            part = part.strip()
+            if part in MODS:
+                mods |= MODS[part]
+            elif part == "plus":
+                mods, codes = mods | 2, codes + [46]
+            elif part in KEYS:
+                codes.append(KEYS[part])
+            else:
+                raise ValueError("unknown key: " + part)
+        with self.lock:
+            self.keys(mods, *codes[:6])
+            time.sleep(0.05)
+            self.keys(0)
+
+    def type(self, text, method):
+        with self.lock:
+            for ch in text:
+                if ch in "\n\t":
+                    self.tap(*US[ch])
+                elif method == "alt":
+                    self.alt_code(ch)
+                elif ch in US:
+                    self.tap(*US[ch])
+                else:
+                    raise ValueError("cannot type %r with the US layout; use method 'alt' on Windows" % ch)
+
+    def alt_code(self, ch):
+        """Windows only: Alt + keypad digits gives the same character on every keyboard layout."""
+        self.keys(4)
+        for digit in "0%d" % ch.encode("cp1252")[0]:
+            self.keys(4, KEYPAD[digit])
+            time.sleep(0.004)
+            self.keys(4)
+            time.sleep(0.004)
+        self.keys(0)
+        time.sleep(0.004)
+
+    def mouse(self, x, y, buttons=0, wheel=0):
+        x, y = (max(0, min(32767, round(v * 32767))) for v in (x, y))
+        self._send("/dev/hidg1", bytes([buttons]) + x.to_bytes(2, "little") + y.to_bytes(2, "little") + (wheel & 255).to_bytes(1, "little"))
+
+
+# ---------------------------------------------------------------- helper on the target
+
+class Helper:
+    def __init__(self, conn):
+        self.conn, self.ids, self.waiting, self.lock = conn, itertools.count(1), {}, threading.Lock()
+        self.info = {}
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for line in self.conn.makefile("rb"):
+                m = json.loads(line)
+                q = self.waiting.get(m.get("id"))
+                if q:
+                    q.put(m)
+        except (OSError, ValueError):
+            pass
+        for q in list(self.waiting.values()):
+            q.put({"done": True, "error": "the helper on the computer disconnected"})
+        STATE.lost(self)
+
+    def call(self, op, wait=60, **args):
+        i = str(next(self.ids))
+        q = self.waiting[i] = queue.Queue()
+        parts = {"out": bytearray(), "err": bytearray(), "data": bytearray()}
+        try:
+            with self.lock:
+                self.conn.sendall(json.dumps(dict(args, id=i, op=op)).encode() + b"\n")
+            while True:
+                m = q.get(timeout=wait)
+                for k in parts:
+                    if k in m:
+                        parts[k] += base64.b64decode(m[k])
+                if m.get("done"):
+                    if "error" in m:
+                        raise RuntimeError(m["error"])
+                    return {**m, **parts}
+        except queue.Empty:
+            raise RuntimeError("the computer did not answer in time")
+        finally:
+            del self.waiting[i]
+
+
+class State:
+    def __init__(self):
+        self.helper = None
+        self.ready = threading.Condition()
+
+    def serve(self):
+        srv = usb_listener(7000)
+        while True:
+            conn, _ = srv.accept()
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            threading.Thread(target=self.adopt, args=(conn,), daemon=True).start()
+
+    def adopt(self, conn):
+        h = Helper(conn)
+        try:
+            h.info = h.call("hello", wait=20)
+        except (RuntimeError, OSError):
+            conn.close()
+            return
+        with self.ready:
+            self.helper = h
+            self.ready.notify_all()
+
+    def lost(self, h):
+        with self.ready:
+            if self.helper is h:
+                self.helper = None
+
+    def need(self):
+        if not self.helper:
+            raise RuntimeError("Not connected to the computer yet. Call the connect tool first.")
+        return self.helper
+
+
+STATE, INPUT = State(), Input()
+
+
+def usb_listener(port):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.IPPROTO_IP, 15, 1)  # IP_FREEBIND: usb0 may not have its address yet
+    s.bind((USB_IP, port))
+    s.listen(8)
+    return s
+
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/":
+            return self.send_error(404)
+        with open(SHARE + "/helper.ps1", encoding="utf-8") as f:
+            code = f.read().replace("param([string]$Com, [string]$Tcp)", "$Com = ''; $Tcp = '%s:7000'" % USB_IP)
+        body = code.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def serve_web():
+    srv = http.server.ThreadingHTTPServer((USB_IP, 80), Web, bind_and_activate=False)
+    srv.socket.close()
+    srv.socket = usb_listener(80)
+    srv.serve_forever()
+
+
+# ---------------------------------------------------------------- tools
+
+TOOLS = {}
+
+
+def tool(description, **props):
+    required = [k for k, v in props.items() if not v.pop("optional", False)]
+
+    def add(fn):
+        TOOLS[fn.__name__] = (fn, {"name": fn.__name__, "description": description,
+                                   "inputSchema": {"type": "object", "properties": props, "required": required}})
+        return fn
+    return add
+
+
+def S(d, **k): return dict(type="string", description=d, **k)
+def N(d, **k): return dict(type="integer", description=d, **k)
+def B(d, **k): return dict(type="boolean", description=d, **k)
+
+
+LIMIT = 60000
+
+
+def clip(data):
+    s = bytes(data).decode("utf-8", "replace")
+    if len(s) <= LIMIT:
+        return s
+    return s[:LIMIT // 2] + "\n... %d characters left out ...\n" % (len(s) - LIMIT) + s[-LIMIT // 2:]
+
+
+@tool("Show whether the stick is linked to the target computer, and what that computer is.")
+def status():
+    mode = open(MODE_FILE).read().strip() if os.path.exists(MODE_FILE) else "full"
+    udc = os.listdir("/sys/class/udc") if os.path.isdir("/sys/class/udc") else []
+    usb = open("/sys/class/udc/%s/state" % udc[0]).read().strip() if udc else "none"
+    h = STATE.helper
+    info = {k: v for k, v in h.info.items() if k not in ("id", "done", "out", "err", "data")} if h else None
+    return json.dumps({"usb": usb, "usb_mode": mode, "helper_connected": bool(h), "computer": info}, indent=1)
+
+
+@tool("Open the helper on a logged-in Windows desktop by typing into the Run box. A visible window opens on that computer. "
+      "Needed once before run, files or screenshot.")
+def connect():
+    if STATE.helper:
+        return status()
+    with INPUT.lock:
+        INPUT.combo("win+r")
+        time.sleep(1.0)
+        INPUT.combo("ctrl+a")
+        INPUT.type("powershell -nop -ep bypass -c \"irm %s|iex\"\n" % USB_IP, "alt")
+    with STATE.ready:
+        STATE.ready.wait_for(lambda: STATE.helper, timeout=45)
+    if not STATE.helper:
+        raise RuntimeError("The helper did not start. The screen may be locked, or the computer blocked it.")
+    return status()
+
+
+@tool("Run a PowerShell command on the target computer (not on this laptop) as its logged-in user. "
+      "The working folder carries over between calls; variables do not.",
+      command=S("The command or script"), timeout_seconds=N("Default 120", optional=True))
+def run(command, timeout_seconds=120):
+    r = STATE.need().call("run", wait=timeout_seconds + 30, cmd=command, timeout_ms=timeout_seconds * 1000)
+    text = clip(r["out"])
+    if r["err"]:
+        text += ("\n" if text and not text.endswith("\n") else "") + "[stderr]\n" + clip(r["err"])
+    if r["timed_out"]:
+        text += "\n[stopped after %ds]" % timeout_seconds
+    elif r["exit"]:
+        text += "\n[exit code %d]" % r["exit"]
+    return (text.strip("\r\n") or "(no output)") + "\n[folder: %s]" % r["cwd"]
+
+
+@tool("Read a text file on the target computer, with line numbers.",
+      path=S("File path"), offset=N("First line, from 1", optional=True), limit=N("Number of lines, default 2000", optional=True))
+def read_file(path, offset=1, limit=2000):
+    text, _ = decode(STATE.need().call("read", path=path)["data"])
+    lines = text.splitlines()
+    part = lines[offset - 1:offset - 1 + limit]
+    return "\n".join("%d\t%s" % (offset + i, line) for i, line in enumerate(part)) or "(empty, %d lines)" % len(lines)
+
+
+def decode(data):
+    data = bytes(data)
+    for bom, enc in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(bom):
+            return data.decode(enc), enc
+    try:
+        return data.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace"), "cp1252"
+
+
+def store(path, data):
+    h, step = STATE.need(), 256 * 1024
+    for i in range(0, max(len(data), 1), step):
+        r = h.call("write", path=path, data=base64.b64encode(data[i:i + step]).decode(), append=int(i > 0))
+    return r["path"]
+
+
+@tool("Create or replace a text file on the target computer.", path=S("File path"), content=S("Full contents"))
+def write_file(path, content):
+    return "Wrote " + store(path, content.encode())
+
+
+@tool("Replace exact text in a file on the target computer. Keeps the file's encoding.",
+      path=S("File path"), old_text=S("Text to find"), new_text=S("Replacement"),
+      replace_all=B("Replace every match instead of requiring exactly one", optional=True))
+def edit_file(path, old_text, new_text, replace_all=False):
+    text, enc = decode(STATE.need().call("read", path=path)["data"])
+    if "\r\n" in text and "\r\n" not in old_text:
+        old_text, new_text = old_text.replace("\n", "\r\n"), new_text.replace("\n", "\r\n")
+    n = text.count(old_text) if old_text else 0
+    if n == 0:
+        raise ValueError("old_text was not found")
+    if n > 1 and not replace_all:
+        raise ValueError("old_text matches %d places; add context or set replace_all" % n)
+    return "Replaced %d in %s" % (n, store(path, text.replace(old_text, new_text).encode(enc)))
+
+
+@tool("Take a picture of the target computer's screen. Positions for the mouse tool use this picture's pixels.",
+      max_width=N("Default 1400", optional=True))
+def screenshot(max_width=1400):
+    r = STATE.need().call("screenshot", max_width=max_width)
+    STATE.shot = (r["width"], r["height"])
+    return [{"type": "image", "data": base64.b64encode(r["data"]).decode(), "mimeType": "image/jpeg"},
+            {"type": "text", "text": "%d x %d" % STATE.shot}]
+
+
+@tool("Move, click, drag or scroll with the stick's USB mouse. x and y are pixels in the last screenshot.",
+      x=N("Pixels from the left"), y=N("Pixels from the top"),
+      action=S("click (default), double, right, move, drag or scroll", optional=True),
+      to_x=N("Drag end", optional=True), to_y=N("Drag end", optional=True), scroll=N("Wheel steps, positive is up", optional=True))
+def mouse(x, y, action="click", to_x=None, to_y=None, scroll=0):
+    w, h = getattr(STATE, "shot", None) or (None, None)
+    if not w:
+        raise RuntimeError("Take a screenshot first, so positions have a size to refer to.")
+    fx, fy = x / w, y / h
+    with INPUT.lock:
+        INPUT.mouse(fx, fy)
+        time.sleep(0.05)
+        if action in ("click", "double", "right"):
+            for _ in range(2 if action == "double" else 1):
+                INPUT.mouse(fx, fy, 2 if action == "right" else 1)
+                time.sleep(0.05)
+                INPUT.mouse(fx, fy)
+                time.sleep(0.06)
+        elif action == "drag":
+            tx, ty = to_x / w, to_y / h
+            for i in range(21):
+                INPUT.mouse(fx + (tx - fx) * i / 20, fy + (ty - fy) * i / 20, 1)
+                time.sleep(0.015)
+            INPUT.mouse(tx, ty)
+        elif action == "scroll":
+            for _ in range(abs(scroll)):
+                INPUT.mouse(fx, fy, 0, 1 if scroll > 0 else -1)
+                time.sleep(0.02)
+        elif action != "move":
+            raise ValueError("unknown action: " + action)
+    return "ok"
+
+
+@tool("Type text on the stick's USB keyboard. Works anywhere, including login screens and the BIOS, but cannot see the result.",
+      text=S("Text; a newline presses Enter"),
+      method=S("us (default, needs a US layout on the computer) or alt (any layout, Windows desktop only)", optional=True))
+def type_text(text, method="us"):
+    INPUT.type(text, method)
+    return "typed %d characters" % len(text)
+
+
+@tool("Press keys on the stick's USB keyboard, for example 'win+r', 'ctrl+alt+del', 'f2' or 'down down enter'.",
+      keys=S("Key combinations separated by spaces"), repeat=N("Press the whole sequence this many times", optional=True))
+def press_keys(keys, repeat=1):
+    for _ in range(repeat):
+        for combo in keys.split():
+            INPUT.combo(combo)
+            time.sleep(0.08)
+    return "ok"
+
+
+@tool("Change how the stick appears over USB. 'keyboard' is a plain keyboard for BIOS screens that ignore the normal mode; "
+      "'full' is the normal mode. The connection to the helper drops when this changes.", mode=S("full or keyboard"))
+def usb_mode(mode):
+    if mode not in ("full", "keyboard"):
+        raise ValueError("mode must be full or keyboard")
+    subprocess.run(["/usr/local/sbin/stick-gadget", mode], check=True, capture_output=True, timeout=60)
+    with open(MODE_FILE, "w") as f:
+        f.write(mode)
+    return "USB mode is now " + mode
+
+
+# ---------------------------------------------------------------- MCP
+
+INSTRUCTIONS = ("These tools act on the computer the Claude Stick is plugged into, the target. Your built-in shell and file tools act "
+                "on the user's own laptop, so never use those for work meant for the target. Start with status, then connect. Prefer run "
+                "over mouse and keyboard. If Windows asks for administrator approval, let the user approve it on that computer.")
+
+
+def handle(m):
+    method, params = m.get("method"), m.get("params") or {}
+    if method == "initialize":
+        return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+                "serverInfo": {"name": "claude-stick", "version": "0.1.0"}, "instructions": INSTRUCTIONS}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": [spec for _, spec in TOOLS.values()]}
+    if method == "tools/call":
+        if params.get("name") not in TOOLS:
+            raise KeyError("unknown tool: %s" % params.get("name"))
+        try:
+            r = TOOLS[params["name"]][0](**(params.get("arguments") or {}))
+            return {"content": r if isinstance(r, list) else [{"type": "text", "text": r}]}
+        except Exception as e:
+            return {"content": [{"type": "text", "text": str(e) or repr(e)}], "isError": True}
+    raise KeyError("unknown method: %s" % method)
+
+
+def client(conn):
+    lock = threading.Lock()
+
+    def answer(m):
+        reply = {"jsonrpc": "2.0", "id": m["id"]}
+        try:
+            reply["result"] = handle(m)
+        except KeyError as e:
+            reply["error"] = {"code": -32601, "message": e.args[0]}
+        try:
+            with lock:
+                conn.sendall(json.dumps(reply).encode() + b"\n")
+        except OSError:
+            pass
+
+    with conn:
+        for line in conn.makefile("rb"):
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if "id" in m and "method" in m:
+                threading.Thread(target=answer, args=(m,), daemon=True).start()
+
+
+def main():
+    threading.Thread(target=STATE.serve, daemon=True).start()
+    threading.Thread(target=serve_web, daemon=True).start()
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(SOCK)
+    os.chmod(SOCK, 0o600)
+    srv.listen(8)
+    while True:
+        threading.Thread(target=client, args=(srv.accept()[0],), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Claude Stick tools
+After=stick-gadget.service
+
+[Service]
+ExecStart=/usr/local/sbin/stickd
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

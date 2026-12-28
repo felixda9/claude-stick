@@ -1,0 +1,20 @@
+#!/usr/bin/python3 -Iu
+"""Connect stdin/stdout (an SSH session from Claude Code) to stickd."""
+import os
+import socket
+import threading
+
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/stickd.sock")
+
+
+def up():
+    while data := os.read(0, 65536):
+        s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+
+
+threading.Thread(target=up, daemon=True).start()
+while data := s.recv(65536):
+    while data:
+        data = data[os.write(1, data):]
