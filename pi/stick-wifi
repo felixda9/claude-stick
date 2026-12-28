@@ -1,0 +1,25 @@
+#!/bin/bash
+# Wi-Fi networks the stick may join. Higher priority wins.
+#   stick-wifi add NAME PRIORITY   reads "SSID-IN-HEX PSK-IN-HEX" from stdin
+#   stick-wifi remove NAME
+#   stick-wifi country CC
+set -euo pipefail
+dir=/etc/claude-stick/wifi
+umask 077
+mkdir -p $dir /etc/wpa_supplicant
+
+case "${1:-}" in
+    add) [[ $2 =~ ^[a-z0-9-]+$ && $3 =~ ^[0-9]+$ ]] || { echo "bad name or priority" >&2; exit 2; }
+         read -r ssid psk
+         [[ $ssid =~ ^([0-9a-f]{2}){1,32}$ && $psk =~ ^[0-9a-f]{64}$ ]] || { echo "bad network" >&2; exit 2; }
+         printf 'network={\n\tssid=%s\n\tpsk=%s\n\tkey_mgmt=WPA-PSK WPA-PSK-SHA256\n\tieee80211w=1\n\tpriority=%s\n}\n' "$ssid" "$psk" "$3" > "$dir/$2.conf" ;;
+    remove) [[ $2 =~ ^[a-z0-9-]+$ ]]; rm -f "$dir/$2.conf" ;;
+    country) [[ $2 =~ ^[A-Z]{2}$ ]]; echo "country=$2" > $dir/country ;;
+    *) sed -n '2,5s/^# //p' "$0" >&2; exit 2 ;;
+esac
+
+conf=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+{ echo 'ctrl_interface=DIR=/run/wpa_supplicant'; cat $dir/country $dir/*.conf 2>/dev/null || true; } > $conf.new
+mv $conf.new $conf
+stick-card save /etc/claude-stick /etc/wpa_supplicant
+systemctl reload-or-restart wpa_supplicant@wlan0.service
