@@ -95,9 +95,92 @@ function Find-Stick([switch]$NoHotspot) {
     $found
 }
 
+# The password never leaves this computer, only the network key derived from it
+function New-WifiProfile($name, [string]$ssid, [string]$password, [int]$priority) {
+    $raw = [Text.Encoding]::UTF8.GetBytes($ssid)
+    if ($password -match '^[0-9a-fA-F]{64}$') { $psk = $password } else {
+        # PBKDF2 by hand: the .NET class rejects network names shorter than 8 bytes
+        $mac = New-Object Security.Cryptography.HMACSHA1 (, [Text.Encoding]::UTF8.GetBytes($password))
+        $out = foreach ($block in 1, 2) {
+            $u = $mac.ComputeHash($raw + [byte[]](0, 0, 0, $block))
+            $sum = New-Object Collections.BitArray (, $u)
+            for ($i = 1; $i -lt 4096; $i++) { $u = $mac.ComputeHash($u); $sum = $sum.Xor((New-Object Collections.BitArray (, $u))) }
+            $b = New-Object byte[] 20; $sum.CopyTo($b, 0); $b
+        }
+        $psk = -join ($out[0..31] | ForEach-Object { $_.ToString('x2') })
+    }
+    @("[connection]", "id=$name", "uuid=$([guid]::NewGuid())", "type=wifi", "autoconnect=true", "autoconnect-priority=$priority", "autoconnect-retries=0", "",
+      "[wifi]", "mode=infrastructure", "ssid=$(($raw | ForEach-Object { "$_;" }) -join '')", "",
+      "[wifi-security]", "key-mgmt=wpa-psk", "pmf=1", "psk=$psk", "",
+      "[ipv4]", "method=auto", "", "[ipv6]", "method=auto", "") -join "`n"
+}
+
+function Get-CurrentWifi {
+    [void][Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+    $net = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+    if (-not $net -or -not $net.IsWlanConnectionProfile) { return }
+    $tmp = Join-Path $Dir ([guid]::NewGuid())
+    New-Item -ItemType Directory $tmp | Out-Null
+    try {
+        netsh wlan export profile name="$($net.ProfileName)" key=clear folder="$tmp" | Out-Null
+        $file = Get-ChildItem -LiteralPath $tmp -Filter *.xml | Select-Object -First 1
+        if (-not $file) { return }
+        $x = [xml](Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8)
+        $k = $x.WLANProfile.MSM.security.sharedKey
+        if ($k -and $k.protected -eq 'false') {
+            [pscustomobject]@{ Ssid = $net.WlanConnectionProfileDetails.GetConnectedSsid(); Password = $k.keyMaterial }
+        }
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
+}
+
+function Send-ToStick([string]$text, [string]$command) {
+    $a = Get-SshArgs $Usb
+    $text | & ssh.exe @a "tr -d '\r' | $command"
+    if ($LASTEXITCODE) { throw "the stick refused: $command" }
+}
+
+function Install-Stick {
+    if (-not (Test-Path $Key)) { throw "SSH key not found: $Key" }
+    if (-not (Test-Addresses @($Usb) 5000)) { throw 'Plug the stick into this laptop first (its USB port, not PWR), wait a minute and try again.' }
+    $config = Read-Config
+
+    # Trust the stick's identity now, while it is on the other end of a cable
+    $scan = & cmd.exe /c "ssh-keyscan.exe -t ed25519 $Usb 2>nul" | Where-Object { $_ -match 'ssh-ed25519' } | Select-Object -First 1
+    if (-not $scan) { throw 'the stick did not send its SSH identity' }
+    [IO.File]::WriteAllText("$Dir\known_hosts", ($scan -replace '^\S+', 'claude-stick') + "`n")
+
+    if (-not $config.hotspot) {
+        $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+        $b = New-Object byte[] 24; $rng.GetBytes($b)
+        $abc = 'abcdefghijkmnpqrstuvwxyz23456789'
+        $random = -join ($b | ForEach-Object { $abc[$_ % 32] })
+        $config | Add-Member -Force hotspot "ClaudeStick-$($random.Substring(0, 4))"
+        $config | Add-Member -Force password $random.Substring(4)
+        Save-Config $config
+    }
+    $folder = '/etc/NetworkManager/system-connections'
+    $save = "(umask 077; cat > $folder/{0}.nmconnection) && nmcli connection load $folder/{0}.nmconnection"
+    Send-ToStick (New-WifiProfile 'laptop' $config.hotspot $config.password 5) ($save -f 'laptop')
+    Say 'Laptop hotspot: ready'
+
+    $wifi = Get-CurrentWifi
+    if ($wifi -and (Read-Host "Let the stick join '$($wifi.Ssid)' too? [Y/n]") -notmatch '^n') {
+        Send-ToStick (New-WifiProfile 'home' $wifi.Ssid $wifi.Password 10) ($save -f 'home')
+        Say 'Wi-Fi: ready'
+    }
+
+    if (Get-Command claude -ErrorAction SilentlyContinue) {
+        & cmd.exe /c 'claude mcp remove --scope user claude-stick >nul 2>&1'
+        & claude mcp add --scope user claude-stick -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath mcp | Out-Null
+        if ($LASTEXITCODE) { throw 'could not add the stick to Claude Code' }
+        Say 'Claude Code: ready'
+    } else { Say 'Claude Code was not found. Install it and run setup again.' }
+    Say 'Done. Plug the stick into any computer and ask Claude to use it.'
+}
+
 switch ($Action) {
     'find' { Find-Stick -NoHotspot }
     'ssh' { $a = Get-SshArgs (Find-Stick); & ssh.exe @a @Rest; exit $LASTEXITCODE }
     'mcp' { $a = Get-SshArgs (Find-Stick); & ssh.exe -T @a stick-mcp; exit $LASTEXITCODE }
-    'setup' { throw 'setup is not written yet' }
+    'setup' { Install-Stick }
 }
