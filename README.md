@@ -67,8 +67,19 @@ On your laptop you can also run:
 | `.\stick pull FROM TO` | Copy a file or folder from it |
 | `.\stick tailscale` | Reach the stick from anywhere, and from your phone |
 | `.\stick doctor` | Check everything and say what to fix |
+| `.\stick update` | Put a newer version of this repo on the stick |
 
 Without Wi-Fi, your laptop starts a private hotspot that only the stick knows.
+
+## When the computer does not start
+
+**Rescue drive:** a small Linux that starts from the stick, so Claude can repair the computer.
+
+1. Once: download `rescue.img` from the [releases](https://github.com/felixda9/claude-stick/releases) and run `.\stick rescue rescue.img`.
+2. Plug the stick into the computer and ask Claude to switch it to rescue mode.
+3. Start the computer from the USB drive, usually with F12. The helper opens by itself there.
+
+**BIOS and login screens:** connect the computer's HDMI output to a capture card in your laptop, run `winget install Gyan.FFmpeg` once, and ask Claude to look at the screen. You type the passwords yourself.
 
 ## Progress
 
