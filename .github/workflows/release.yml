@@ -42,7 +42,7 @@ jobs:
           sudo bash image/rescue.sh out/rescue.img target/unix/out/helper-linux-amd64
       - name: Compress
         run: |
-          sudo chown -R "$USER" out
+          sudo chown -R "$USER:" out
           xz -T0 out/claude-stick.img   # the rescue drive is already compressed inside
           cd out && sha256sum * | tee SHA256SUMS
       - name: Draft release
