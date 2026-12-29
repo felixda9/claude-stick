@@ -4,7 +4,9 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Raspberry%20Pi-Zero%20W-C51A4A?style=flat-square" alt="Raspberry Pi Zero W">
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/Windows-11-0078D4?style=flat-square" alt="Windows 11">
+  <img src="https://img.shields.io/badge/Linux-any-E9A820?style=flat-square" alt="Linux">
+  <img src="https://img.shields.io/badge/macOS-untested-6e7781?style=flat-square" alt="macOS, untested">
   <img src="https://img.shields.io/badge/status-in%20progress-6e7781?style=flat-square" alt="In progress">
   <img src="https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square" alt="MIT license">
 </p>
@@ -17,90 +19,79 @@
 </p>
 
 > [!NOTE]
-> Work in progress. Commands, files, screenshots and the mouse work on a real Pi Zero W with Windows 11.
+> Work in progress. The list at the bottom says what is tested.
 
-## How it works
+## What it does
 
-- The stick shows up as a keyboard, mouse, serial port and network adapter.
-- A small helper runs on the computer, in a window you can see.
-- Claude works through that helper as the logged-in user.
+- **Commands and files:** a real shell on the computer, not only a picture of its screen.
+- **Copies of any size:** checked when they arrive, and they continue after a lost connection.
+- **Screen, keyboard and mouse:** Claude sees and controls it, and you can watch live in a browser.
+- **Computers that don't start:** the stick can be a USB rescue drive.
+- **BIOS and login screens:** with a cheap HDMI capture card in your laptop.
+- **Internet:** the stick can share its Wi-Fi with the computer. Off until you ask for it.
 
-The other computer needs no internet, no account and nothing installed.
+The computer needs no internet, no account and nothing installed.
+
+## Set it up
+
+You need a Raspberry Pi Zero W, a microSD card, a USB data cable, and a Windows 11 laptop with [Claude Code](https://claude.com/claude-code).
+
+1. Write `claude-stick.img.xz` from the [releases](https://github.com/felixda9/claude-stick/releases) to the card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
+2. Plug the Pi's **USB** port (not **PWR**) into your laptop and wait two minutes.
+3. Download this repo and run this in its folder:
+
+   ```powershell
+   .\stick setup
+   ```
+
+The stick now only lets this laptop in.
 
 ## Use it
 
-1. Plug the stick into a computer and wait about a minute.
-2. Open PowerShell on that computer and run:
+1. Plug the stick into a computer.
+2. Start the helper there. It runs in a window you can see, and closing it disconnects Claude.
 
-   ```powershell
-   iex (irm 10.55.0.1)
-   ```
+   | | |
+   |---|---|
+   | Windows, in PowerShell | `iex (irm 10.55.0.1)` |
+   | Linux and macOS | `curl 10.55.0.1 \| sh` |
 
 3. Ask Claude Code on your laptop to use the stick.
 
-Close the helper window to disconnect.
+On your laptop you can also run:
 
-## Away from home
+| | |
+|---|---|
+| `.\stick view` | Watch and control the screen in your browser |
+| `.\stick push FROM TO` | Copy a file or folder to the computer |
+| `.\stick pull FROM TO` | Copy a file or folder from it |
+| `.\stick tailscale` | Reach the stick from anywhere, and from your phone |
+| `.\stick doctor` | Check everything and say what to fix |
 
-- **No Wi-Fi:** your laptop starts a private hotspot that only the stick knows.
-- **Tailscale:** reach the stick from anywhere it has internet. Add it once:
-
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File laptop\stick.ps1 tailscale
-  ```
+Without Wi-Fi, your laptop starts a private hotspot that only the stick knows.
 
 ## Progress
 
-- [x] USB keyboard, mouse, serial and network
-- [x] Commands, files, screenshots and mouse on Windows
-- [x] Claude Code connection (MCP)
-- [x] Home Wi-Fi
-- [x] Private laptop hotspot
-- [x] Tailscale
-- [ ] Safe to unplug at any time
+- [x] Commands, files, screen and mouse on Windows 11
+- [x] Copies of any size
+- [x] Live screen in the laptop's browser
+- [x] Linux helper
+- [x] 21 keyboard layouts
+- [x] Card protected, so it is safe to unplug at any time
+- [x] Shared internet
+- [ ] Ready-made image that pairs by itself
+- [ ] Rescue drive on a real computer
+- [ ] Live screen on a phone
+- [ ] HDMI capture card
+- [ ] macOS helper on a real Mac
 - [ ] Accurate mouse with several screens
 - [ ] Helper that opens by itself
-- [ ] Live screen and control from a laptop or phone
-- [ ] BIOS and login screens, with an HDMI capture card
-- [ ] Linux and macOS helpers
-
-## Build it
-
-You need a Pi Zero W, a microSD card and a USB data cable. Run these on Ubuntu or WSL.
-
-1. Download and extract [Raspberry Pi OS Lite (32-bit)](https://www.raspberrypi.com/software/operating-systems/).
-2. Make a key and a console password:
-
-   ```bash
-   ssh-keygen -t ed25519 -f claude_stick
-   openssl rand -hex 10 > password.txt
-   ```
-
-3. Build the image:
-
-   ```bash
-   sudo bash image/build.sh raspios-lite.img stick.img claude_stick.pub password.txt
-   ```
-
-4. Write `stick.img` to the card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
-5. Copy `claude_stick` to the `.ssh` folder in your Windows user folder.
-6. Plug the Pi's **USB** port (not **PWR**) into your laptop, wait a minute and run:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File laptop\stick.ps1 setup
-   ```
-
-## Test the helper
-
-On Windows:
-
-```powershell
-python tests\test_helper_windows.py
-```
 
 ## Safety
 
-Only use it on computers you own or are allowed to manage. Access to the stick is by SSH key only, and closing the helper window disconnects it.
+Only use it on computers you own or are allowed to manage. The stick only lets in the laptop it is paired with, by SSH key, and the helper window shows everything Claude does.
+
+To give the stick to another laptop, put an empty file named `pair` on the small partition of its card.
 
 ## License
 
