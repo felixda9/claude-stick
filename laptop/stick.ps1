@@ -337,7 +337,7 @@ function Test-Everything {
     Check 'Stick found' { $script:at = Find-Stick; $script:at } 'Plug it into a computer that is on and wait a minute.'
     if ($script:at) {
         $a = Get-SshArgs $script:at
-        $info = & ssh.exe @a 'echo in; findmnt -no OPTIONS /card | grep -q ^ro && echo safe; systemctl is-active stickd; iw dev wlan0 link | grep -q Connected && echo wifi; cat /sys/class/udc/*/state; test -d /sys/class/net/tailscale0 && echo tailscale; ss -tnH state established "( sport = :7000 )" | grep -q . && echo helper; test -e /card/var/lib/claude-stick/rescue.img && echo rescue'
+        $info = & ssh.exe @a 'echo in; findmnt -no OPTIONS /card | grep -q ^ro && echo safe; systemctl is-active stickd; iw dev wlan0 link | grep -q Connected && echo wifi; cat /sys/class/udc/*/state; test -d /sys/class/net/tailscale0 && echo tailscale; ss -tnH state established sport = :7000 | grep -q . && echo helper; test -e /card/var/lib/claude-stick/rescue.img && echo rescue'
         Check 'Lets this laptop in' { $info -contains 'in' } "Plug it into this laptop and run 'stick setup'."
         Check 'Safe to unplug' { $info -contains 'safe' } "Run 'stick update', then restart the stick."
         Check 'Stick software' { $info -contains 'active' } "Run 'stick update'."
