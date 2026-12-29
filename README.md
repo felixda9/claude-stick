@@ -19,7 +19,7 @@
 </p>
 
 > [!NOTE]
-> Work in progress. The list at the bottom says what is tested.
+> Work in progress. The list at the bottom says what is tested. The first release is coming soon, so the downloads are not there yet.
 
 ## What it does
 
