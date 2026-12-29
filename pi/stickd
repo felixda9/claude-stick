@@ -776,7 +776,7 @@ def share_internet(on):
         subprocess.run(["nft", "-f", "-"], input=SHARE_RULES, text=True, check=True, capture_output=True)
         os.makedirs(os.path.dirname(SHARE_CONF), exist_ok=True)
         with open(SHARE_CONF, "w") as f:
-            f.write("[DHCPServer]\nEmitRouter=yes\nEmitDNS=yes\nDNS=1.1.1.1 9.9.9.9\n")
+            f.write("[DHCPServer]\nPoolOffset=40\nEmitRouter=yes\nEmitDNS=yes\nDNS=1.1.1.1 9.9.9.9\n")
     elif os.path.exists(SHARE_CONF):
         os.unlink(SHARE_CONF)
     with open(forward, "w") as f:
@@ -784,7 +784,12 @@ def share_internet(on):
     if not on:
         subprocess.run(["nft", "delete", "table", "inet", "stick"], capture_output=True)
     subprocess.run(["networkctl", "reload"], check=True, capture_output=True, timeout=20)
-    return "The computer gets internet through the stick now; give it up to a minute." if on else "Stopped sharing internet."
+    # Windows keeps a route it was given, even when it is no longer offered, and would have no internet at all.
+    # The other address range and a short disconnection make it ask for everything again.
+    subprocess.run(["systemd-run", "--quiet", "--collect", "sh", "-c", "sleep 1; ip link set usb0 down; sleep 2; ip link set usb0 up"],
+                   check=True, capture_output=True, timeout=20)
+    return ("The computer gets internet through the stick in a few seconds." if on else "Stopped sharing internet.") + \
+        " The helper reconnects by itself."
 
 
 # ---------------------------------------------------------------- MCP
