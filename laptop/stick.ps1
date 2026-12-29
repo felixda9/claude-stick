@@ -19,6 +19,8 @@ $Dir = "$env:LOCALAPPDATA\ClaudeStick"
 $ConfigFile = "$Dir\config.json"
 $Usb = '10.55.0.1'
 New-Item -ItemType Directory -Force $Dir | Out-Null
+# In a UTF-8 console, Windows PowerShell starts everything it pipes to a program with a byte order mark
+if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false }
 
 # stdout belongs to MCP, so progress goes to stderr
 function Say($m) { [Console]::Error.WriteLine($m) }
