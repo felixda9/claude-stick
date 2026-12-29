@@ -299,7 +299,8 @@ function Send-File($file, [string]$command, $address) {
 function Update-Stick {
     $address = Find-Stick
     $file = Join-Path $Dir 'update.tar'
-    & tar.exe -cf $file -C "$PSScriptRoot\.." pi target
+    & "$env:SystemRoot\System32\tar.exe" -cf $file -C "$PSScriptRoot\.." pi target
+    if ($LASTEXITCODE) { throw 'could not pack the files' }
     try {
         Send-File $file 'rm -rf /tmp/stick-new && mkdir /tmp/stick-new && tar xf - -C /tmp/stick-new && bash /tmp/stick-new/pi/install.sh && rm -rf /tmp/stick-new && systemctl restart stickd' $address
     } finally { Remove-Item -LiteralPath $file }
