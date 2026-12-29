@@ -43,7 +43,7 @@ jobs:
       - name: Compress
         run: |
           sudo chown -R "$USER" out
-          xz -T0 out/*.img
+          xz -T0 out/claude-stick.img   # the rescue drive is already compressed inside
           cd out && sha256sum * | tee SHA256SUMS
       - name: Draft release
         if: github.ref_type == 'tag'
