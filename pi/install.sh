@@ -109,8 +109,8 @@ echo brcmfmac | text /etc/modules-load.d/stick.conf
 # The log lives in memory. After a kernel fault the stick restarts instead of staying half alive.
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=8M\n' | text /etc/systemd/journald.conf.d/stick.conf
 echo 'kernel.panic_on_oops = 1' | text /etc/sysctl.d/90-stick.conf
-# The Pi's watchdog restarts it when it hangs completely
-printf '[Manager]\nRuntimeWatchdogSec=15\nRebootWatchdogSec=30\n' | text /etc/systemd/system.conf.d/stick.conf
+# The Pi's watchdog restarts it when it hangs. Not sooner than a minute: a daemon-reload alone can take 15 seconds
+printf '[Manager]\nRuntimeWatchdogSec=60\nRebootWatchdogSec=30\n' | text /etc/systemd/system.conf.d/stick.conf
 # Keep the last crash report, which would otherwise only be in memory
 printf '[Service]\nExecStartPost=-/usr/local/bin/stick-card save /var/lib/systemd/pstore\n' | text /etc/systemd/system/systemd-pstore.service.d/stick.conf
 
